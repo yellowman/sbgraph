@@ -280,7 +280,7 @@ func (s *scope) parameters(n ts.Node, lang family, name string, data []byte) {
 		}
 	}
 }
-func (s *scope) arguments(g *graph, n ts.Node, lang family, target string, data []byte) {
+func (s *scope) arguments(g *graph, n ts.Node, lang family, target string, data []byte, active int) {
 	args := n.ChildByFieldName("arguments")
 	if args.IsNull() {
 		return
@@ -293,10 +293,14 @@ func (s *scope) arguments(g *graph, n ts.Node, lang family, target string, data 
 			continue
 		}
 		name := identifier(arg, data)
-		if b := s.get(name); b.name != "" {
+		b := s.get(name)
+		if b.name != "" {
 			name = b.name
 		}
 		if !strings.HasPrefix(name, "@cb:") {
+			if b.typ == "" && (b.module != "" || b.name == "") {
+				g.annotated(active, int(arg.StartPoint().Row)+1, name, ref{module: b.module, why: "argument reference"})
+			}
 			g.bind(cbSlot(lang, target, i), name)
 		}
 	}

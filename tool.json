@@ -1,6 +1,6 @@
 {
   "name": "code_map",
-  "description": "Map source and RTL. outline lists symbols, query shows a definition, search ranks names, explore adds source and call paths. callers and callees show direct calls, impact follows callers, dependencies maps file links. flow traces variables and signals, macros finds definitions and uses, instances lists RTL instances, locate maps a hierarchy or pin to source. Verify missing edges in source.",
+  "description": "Map code/RTL. outline lists names, query shows code, search ranks names, explore adds paths, context takes a task. callers includes argument uses. references finds identifiers. impact follows callers, cycles and dependencies map files, affected finds dependents. flow traces data, locate maps RTL pins. Verify inferred links.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -18,7 +18,12 @@
           "explore",
           "macros",
           "instances",
-          "locate"
+          "locate",
+          "references",
+          "implementations",
+          "cycles",
+          "affected",
+          "context"
         ]
       },
       "path": {
@@ -27,7 +32,7 @@
       },
       "symbol": {
         "type": "string",
-        "description": "Name, search terms or locate path. Optional for instances."
+        "description": "Name, locate path, task (context) or comma-separated files (affected). Omit for cycles."
       },
       "top": {
         "type": "string",
@@ -35,15 +40,15 @@
       },
       "depth": {
         "type": "integer",
-        "description": "Impact hops 1-12 (default 5). Explore hops 1-4 (default 2)."
+        "description": "Impact/affected 1-12, explore/context 1-4."
       },
       "limit": {
         "type": "integer",
-        "description": "Ranked hits 1-50. Defaults search 10, explore 3."
+        "description": "Results 1-50."
       },
       "offset": {
         "type": "integer",
-        "description": "Flow resume offset (0-1023)."
+        "description": "Flow offset 0-1023."
       },
       "defines": {
         "type": "array",
@@ -57,7 +62,7 @@
         "items": {
           "type": "string"
         },
-        "description": "Up to 16 relative include dirs in order."
+        "description": "16 relative dirs max, in order."
       }
     },
     "required": [

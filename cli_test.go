@@ -110,7 +110,7 @@ func TestToolSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	props := tool.Parameters.Properties
-	if tool.Name != "code_map" || tool.Description == "" || strings.Join(props["action"].Enum, " ") != "outline query callers callees impact dependencies flow search explore macros instances locate" {
+	if tool.Name != "code_map" || tool.Description == "" || strings.Join(props["action"].Enum, " ") != "outline query callers callees impact dependencies flow search explore macros instances locate references implementations cycles affected context" {
 		t.Fatal(out.String())
 	}
 	for _, key := range []string{"symbol", "path", "top", "depth", "limit", "offset", "defines", "include_paths"} {
@@ -178,6 +178,36 @@ func TestAppSnapshot(t *testing.T) {
 				if out.String() != reference || !strings.Contains(reference, name+" (line 2)") || !strings.Contains(reference, "[import]") {
 					t.Fatal(out.String(), reference)
 				}
+			}
+		}
+	}
+}
+
+func TestNavigationCLI(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	if err := os.Chmod(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for path, src := range map[string]string{"a.py": "from b import run\nclass Base: pass\ndef start(): run()", "b.py": "from a import start, Base\nclass Child(Base): pass\ndef run(): return invoke(start)"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"callers", "start"}, "[argument reference]"},
+		{[]string{"implementations", "Base"}, "Child -> Base"},
+		{[]string{"cycles"}, "cycle group"},
+		{[]string{"affected", "a.py"}, "b.py [dependent hop 1]"},
+		{[]string{"context", "how does start work"}, "def start()"},
+		{[]string{"references", "start"}, "b.py:3 [argument]"},
+	} {
+		for _, base := range [][]string{{"-root", root}, {"-root", root, "-bounded", "-cache", cache}} {
+			var out bytes.Buffer
+			if err := cli(append(base, q.args...), &out); err != nil || !strings.Contains(out.String(), q.want) {
+				t.Fatal(q, err, out.String())
 			}
 		}
 	}

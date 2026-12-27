@@ -131,6 +131,12 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot, b
 		remaining -= len(data)
 		f := file{path, string(data)}
 		g.modules = append(g.modules, module(path))
+		if r.Action == "references" {
+			if err := g.references(i, f, r); err != nil {
+				return g, err
+			}
+			continue
+		}
 		if r.Action == "macros" {
 			g.macroSites(i, f, r)
 			continue

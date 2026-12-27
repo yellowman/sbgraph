@@ -8,6 +8,8 @@ import (
 )
 
 type unit struct {
+	Constants        map[string]int               `json:",omitempty"`
+	Bases            []baseSite                   `json:",omitempty"`
 	App              []appSite                    `json:",omitempty"`
 	VerilogDecls     []int                        `json:",omitempty"`
 	Package          string                       `json:",omitempty"`
@@ -137,7 +139,7 @@ func (g *graph) prepare(r request) {
 		for _, dep := range u.Imports {
 			g.dependency(index, i, dep, r.IncludePaths, seen)
 		}
-		if r.Action == "dependencies" {
+		if r.Action == "cycles" || r.Action == "affected" || r.Action == "dependencies" {
 			for j := range g.paths {
 				if seen[j] {
 					g.Dependencies = append(g.Dependencies, [2]int{i, j})

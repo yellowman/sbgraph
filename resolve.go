@@ -17,7 +17,7 @@ type request struct {
 }
 
 func (g *graph) project(r request) {
-	if r.Action == "search" || r.Action == "explore" {
+	if r.Action == "context" || r.Action == "search" || r.Action == "explore" {
 		g.discover(r)
 		return
 	}
@@ -114,6 +114,12 @@ func (g *graph) matchesModule(from, to int, mod string) bool {
 }
 
 func (g *graph) link(r request) error {
+	uses := r.Action == "callers" || r.Action == "callees" || r.Action == "impact"
+	if uses {
+		if err := g.constants(); err != nil {
+			return err
+		}
+	}
 	if r.Action == "impact" {
 		if err := g.impactSites(); err != nil {
 			return err
@@ -147,11 +153,18 @@ func (g *graph) link(r request) error {
 	for pos, c := range g.calls {
 		from := g.Nodes[c.from]
 		info := g.refs[pos]
+		// Passing a callable is useful evidence for incoming lookups.
+		// Never turn it into an invocation in the default call graph.
+		value := info.why == "value reference"
+		argument := info.why == "argument reference"
+		if value && !uses || argument && !uses && r.Action != "affected" && r.Action != "dependencies" && r.Action != "cycles" {
+			continue
+		}
 		ids := byName[key(from.lang, c.name)]
 		// A class in an unrelated module must never rewrite a function call.
 		// Keep the original spelling for callers and restrict __init__ to
 		// the same module or the one named by an explicit import.
-		if from.lang == python && info.owner == "" && info.why != "member" && info.why != "import" && info.why != "reference" {
+		if from.lang == python && info.owner == "" && info.why != "member" && !value && !argument && info.why != "import" && info.why != "reference" {
 			candidates := constructors[c.name]
 			budget -= len(candidates)
 			if budget < 0 {
@@ -192,7 +205,13 @@ func (g *graph) link(r request) error {
 			if from.lang == verilogLang && strings.HasPrefix(info.why, "instance") != (n.Kind == "module_declaration") {
 				return -1
 			}
-			if (info.why == "reference" || info.why == "jsx" || n.Kind == "class") && (n.Owner != "" || info.module == "" && n.File != from.File) {
+			if n.Kind == "constant" && !value && !argument && info.why != "import" && info.why != "reference" {
+				return -1
+			}
+			if (value || argument && r.Action == "callees") && n.Kind != "constant" && n.Kind != "class" {
+				return -1
+			}
+			if (value || argument || info.why == "jsx recovered" || info.why == "reference" || info.why == "jsx" || n.Kind == "class") && (n.Owner != "" || info.module == "" && n.File != from.File) {
 				return -1
 			}
 			if info.why == "import" && n.Owner != "" {
@@ -307,7 +326,7 @@ func (g *graph) link(r request) error {
 				return exceeded("edges", len(g.Edges)+1, g.edgeLimit()).at(g.paths[from.File], c.line)
 			}
 			why := info.why
-			if g.Nodes[id].Kind == "class" && why != "reference" && why != "import" {
+			if g.Nodes[id].Kind == "class" && why != "reference" && !value && !argument && why != "import" {
 				why = "constructor"
 			}
 			if required != nil {

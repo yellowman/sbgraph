@@ -4,7 +4,7 @@
 
 **Trace a call. Follow a signal. See what a change could touch.**
 
-One Go binary · 12 queries · Runs locally · [MIT licensed](LICENSE)
+One Go binary · 17 queries · Runs locally · [MIT licensed](LICENSE)
 
 [Build](#build) · [Commands](#commands) · [Language coverage](#coverage) · [AI agents](#model-tools)
 
@@ -162,10 +162,50 @@ below correspond to stream fields `Defines` (map from name to boolean),
 `Depth` and `IncludePaths`. For a command-line alias like `-D CORE=fast_core`,
 send `"Defines":{"CORE":true},"Values":{"CORE":"fast_core"}`.
 
+## Application navigation
+
+```sh
+sbgraph references SHELL_PROFILES
+sbgraph implementations Storage
+sbgraph cycles
+sbgraph -depth 3 affected src/server.py src/config.py
+sbgraph context "where do we choose the sandbox profile"
+```
+
+- `references` finds identifier spellings including declarations, arguments,
+  types and bindings. It reads current source. The tree-based readers skip
+  comments and string contents. Token-based results use the label
+  `identifier`. Check for shadowing and unrelated same-name symbols.
+- `implementations` follows explicit base names and Rust trait implementations.
+  It also compares method signatures for Go interfaces. These are candidates.
+  Aliases, embedding, dynamic bases and build choices can affect the answer.
+- `cycles` groups mutually reachable files and prints the internal edges
+  of each group. Group numbers identify components, not an execution order.
+- `affected` follows reverse file dependencies from one or more changed
+  files. Supply paths relative to the indexed directory. A unique suffix
+  also works for archives. The default is five hops, with a maximum of 12.
+  Deleted files absent from the index and ambiguous names are reported.
+  No Git checkout is required.
+- `context` ranks task words against symbols, owners and paths and shows
+  source excerpts and call paths. It uses no model or embedding service.
+
+The first four actions return up to 50 rows. `context` defaults to three
+matches. Set `-limit` to change the count. Narrow the index when clipped.
+
+Python and JavaScript callback arguments are tagged as argument references.
+Python class and constant uses are also labeled in incoming and outgoing
+results. These labels describe uses, not proof of invocation. A JSX tag
+linked using a recovered named import carries the label `jsx recovered`.
+
 ## Questions
 
 | Example tool arguments | Result |
 | --- | --- |
+| `{"action":"references","symbol":"READY"}` | Identifier sites including uses outside calls |
+| `{"action":"implementations","symbol":"Storage"}` | Candidate implementations or subclasses |
+| `{"action":"cycles"}` | Dependency groups and edges |
+| `{"action":"affected","symbol":"src/api.py,src/lib.py"}` | Reverse dependencies by hop count |
+| `{"action":"context","symbol":"where is the request queued"}` | Task-ranked source and call paths |
 | `{"action":"search","symbol":"save row"}` | Ranked matches across names, owners and paths |
 | `{"action":"explore","symbol":"Store.save"}` | Best matches with incoming and outgoing call paths. The CLI and Sourcebook add source excerpts. |
 | `{"action":"dependencies","path":"src/main.c"}` | Direct incoming and outgoing file links from imports, includes and resolved calls within the index |

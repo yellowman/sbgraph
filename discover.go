@@ -80,10 +80,13 @@ func score(n node, path, query string, tokens []string) int {
 func (g *graph) discover(r request) {
 	query := strings.ReplaceAll(strings.TrimSpace(r.Symbol), "::", ".")
 	tokens := strings.Fields(words(query))
+	if r.Action == "context" {
+		tokens = taskTokens(query)
+	}
 	limit := r.Limit
 	if limit < 1 {
 		limit = 10
-		if r.Action == "explore" {
+		if r.Action == "explore" || r.Action == "context" {
 			limit = 3
 		}
 	}
@@ -94,7 +97,11 @@ func (g *graph) discover(r request) {
 		if n.Name == "<module>" {
 			continue
 		}
-		if v := score(n, g.paths[n.File], query, tokens); v > 0 {
+		v := score(n, g.paths[n.File], query, tokens)
+		if r.Action == "context" && len(tokens) > 0 {
+			v = max(v, contextScore(n, g.paths[n.File], tokens))
+		}
+		if v > 0 {
 			hits = append(hits, hit{i, v})
 		}
 	}
@@ -110,7 +117,7 @@ func (g *graph) discover(r request) {
 	})
 	g.Total = len(hits)
 	var incoming, outgoing [][]int
-	if r.Action == "explore" {
+	if r.Action == "explore" || r.Action == "context" {
 		incoming = make([][]int, len(g.Nodes))
 		outgoing = make([][]int, len(g.Nodes))
 		for i, e := range g.Edges {
@@ -120,7 +127,7 @@ func (g *graph) discover(r request) {
 	}
 	for _, h := range hits[:min(limit, len(hits))] {
 		m := match{Definition: g.Nodes[h.id], Score: h.score}
-		if r.Action == "explore" {
+		if r.Action == "explore" || r.Action == "context" {
 			depth := r.Depth
 			if depth < 1 {
 				depth = 2

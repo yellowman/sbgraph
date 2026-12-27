@@ -17,8 +17,11 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.3.9"
-const usage = `sbgraph [options] outline|dependencies
+const version = "1.4.0"
+const usage = `sbgraph [options] outline|dependencies|cycles
+sbgraph [options] references|implementations SYMBOL
+sbgraph [options] affected FILE [FILE ...]
+sbgraph [options] context "TASK"
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY
 sbgraph [options] query|callers|callees|impact|macros SYMBOL
@@ -111,7 +114,26 @@ func cli(args []string, out io.Writer) error {
 		}
 		// Uses must come from the current text, not compressed graph facts.
 		*cacheDir = ""
-	case "outline", "dependencies":
+	case "affected", "context":
+		if fs.NArg() < 2 {
+			return errors.New(usage)
+		}
+		sep := " "
+		if req.Action == "affected" {
+			sep = ","
+		}
+		req.Symbol = strings.Join(fs.Args()[1:], sep)
+		if req.Symbol == "" || len(req.Symbol) > 2048 {
+			return errors.New(usage)
+		}
+	case "references", "implementations":
+		if fs.NArg() != 2 || req.Symbol == "" || len(req.Symbol) > 256 {
+			return errors.New(usage)
+		}
+		if req.Action == "references" {
+			*cacheDir = ""
+		}
+	case "outline", "dependencies", "cycles":
 		if fs.NArg() != 1 {
 			return errors.New(usage)
 		}
@@ -173,7 +195,7 @@ func cli(args []string, out io.Writer) error {
 			}
 		}
 	}
-	if req.Action == "explore" {
+	if req.Action == "explore" || req.Action == "context" {
 		for i, m := range g.Matches {
 			n := m.Definition
 			data, err := readSource(dir, paths[n.File], maxBytes, 0)
@@ -403,7 +425,21 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		if g.Clipped {
 			fmt.Fprintln(out, "[macro sites truncated]")
 		}
-	case "search", "explore":
+	case "references", "implementations", "cycles", "affected":
+		for _, row := range g.Findings {
+			found = true
+			if row.File >= 0 {
+				fmt.Fprint(out, paths[row.File])
+				if row.Line > 0 {
+					fmt.Fprintf(out, ":%d", row.Line)
+				}
+			}
+			fmt.Fprintf(out, " [%s] %s\n", row.Kind, row.Detail)
+		}
+		if g.Clipped {
+			fmt.Fprintf(out, "[Partial results: %d shown of %d recorded]\n", len(g.Findings), g.Total)
+		}
+	case "search", "explore", "context":
 		for _, m := range g.Matches {
 			found = true
 			fmt.Fprintf(out, "%s [rank %d]\n", label(m.Definition), m.Score)

@@ -80,7 +80,7 @@ func identifier(n ts.Node, data []byte) string {
 
 const maxSyntaxDepth = 512
 
-func (g *graph) readSyntax(index int, text string, lang family) error {
+func parseSyntax(lang family, data []byte) (*ts.Tree, error) {
 	p := ts.NewParser()
 	grammar := cpp.Language()
 	switch lang {
@@ -102,19 +102,27 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 	if ptr := extra[lang]; ptr != nil {
 		grammar = ptr
 	}
+	if !p.SetLanguage(ts.NewLanguage(grammar)) {
+		return nil, errors.New("unsupported grammar")
+	}
+	return p.ParseString(context.Background(), nil, data)
+}
+
+func (g *graph) readSyntax(index int, text string, lang family) error {
+	data := []byte(text)
+	tree, err := parseSyntax(lang, data)
 	if lang == typescriptLang || lang == tsxLang {
 		lang = javascript
 	}
-	if !p.SetLanguage(ts.NewLanguage(grammar)) {
-		return errors.New("unsupported grammar")
-	}
-	data := []byte(text)
-	tree, err := p.ParseString(context.Background(), nil, data)
 	if err != nil {
 		return err
 	}
 	defer tree.Close()
 	root := tree.RootNode()
+	var recovered map[string]binding
+	if lang == javascript && root.HasError() {
+		recovered = recoveredImports(text)
+	}
 	var moduleIDs map[int]int
 	if lang == verilogLang && root.HasError() {
 		moduleIDs = map[int]int{}
@@ -166,7 +174,15 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			}
 		case "impl_item":
 			owner = identifier(n.ChildByFieldName("type"), data)
+			if !g.namesOnly && owner != "" {
+				if trait := identifier(n.ChildByFieldName("trait"), data); trait != "" && len(g.units[index].Bases) < maxSymbols {
+					g.units[index].Bases = append(g.units[index].Bases, baseSite{owner, trait, int(n.StartPoint().Row) + 1, lang})
+				}
+			}
 		case "class_definition", "class", "module", "class_declaration", "class_specifier", "struct_specifier", "namespace_definition", "interface_declaration", "record_declaration":
+			if !g.namesOnly && kind != "module" {
+				g.units[index].bases(n, lang, data)
+			}
 			owner = identifier(n.ChildByFieldName("name"), data)
 		case "function_definition":
 			if lang == python || lang == phpLang || lang == bashLang {
@@ -297,6 +313,9 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 		case "method_call_expression":
 			target = identifier(n.ChildByFieldName("method"), data)
 		case "identifier":
+			if !g.namesOnly && lang == python && (active >= 0 || owner == "") {
+				g.pythonValue(n, active, env, data)
+			}
 			if lang == ruby && active >= 0 && n.Parent().Type() == "body_statement" {
 				target = identifier(n, data)
 			}
@@ -369,8 +388,11 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			if lang == python || lang == javascript {
 				if kind == "jsx_self_closing_element" || kind == "jsx_opening_element" {
 					info.why = "jsx"
+					if b := recovered[target]; info.module == "" && b.module != "" && env.get(target) == (binding{}) {
+						target, info.module, info.why = b.name, b.module, "jsx recovered"
+					}
 				} else {
-					env.arguments(g, n, lang, target, data)
+					env.arguments(g, n, lang, target, data, active)
 				}
 			}
 			if lang == java || lang == cSharpLang || lang == native {

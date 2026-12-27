@@ -59,6 +59,7 @@ type call struct {
 	name       string
 }
 type graph struct {
+	Findings     []finding      `json:",omitempty"`
 	Location     *endpoint      `json:",omitempty"`
 	Instances    []instanceSite `json:",omitempty"`
 	SourceSHA256 map[int]string `json:",omitempty"`
@@ -526,6 +527,15 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		if size > maxBytes {
 			return exceeded("source_bytes", size, maxBytes).at(f.Path, 0)
 		}
+		if req.Action == "references" {
+			if f.Text == "" && len(packet.Facts) > 0 {
+				return errors.New("references needs source text")
+			}
+			if err := g.references(i, f, req); err != nil {
+				return err
+			}
+			continue
+		}
 		if req.Action == "macros" {
 			if f.Text == "" && len(packet.Facts) > 0 {
 				return errors.New("macros needs source text")
@@ -663,7 +673,12 @@ func (g *graph) finish(req request) error {
 		g.resolveSites(req)
 		return nil
 	}
-	if req.Action == "flow" {
+	if req.Action == "references" || req.Action == "flow" {
+		return nil
+	}
+	if req.Action == "implementations" {
+		g.implementations(req)
+		g.Nodes = nil
 		return nil
 	}
 	g.prepare(req)
@@ -675,7 +690,7 @@ func (g *graph) finish(req request) error {
 			return err
 		}
 	}
-	if req.Action == "dependencies" {
+	if req.Action == "cycles" || req.Action == "affected" || req.Action == "dependencies" {
 		seen := map[[2]int]bool{}
 		for _, d := range g.Dependencies {
 			seen[d] = true
@@ -690,6 +705,9 @@ func (g *graph) finish(req request) error {
 		g.Nodes = nil
 		g.Edges = nil
 		g.Hints = nil
+		if req.Action != "dependencies" {
+			return g.fileReport(req)
+		}
 	} else {
 		g.project(req)
 	}

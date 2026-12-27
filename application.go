@@ -3,6 +3,7 @@ package main
 import (
 	ts "github.com/alexaandru/go-tree-sitter-bare"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -136,4 +137,62 @@ func (g *graph) impactSites() error {
 func (g *graph) relativeTarget(from, to int, mod string) bool {
 	target := filepath.Join(filepath.Dir(g.paths[from]), mod)
 	return g.modules[to] == target || g.modules[to] == filepath.Join(target, "__init__") || g.modules[to] == filepath.Join(target, "index")
+}
+
+// Keep uppercase module bindings separate from call targets. They can be
+// referenced from a function even when no invocation takes place.
+func (g *graph) pythonValue(n ts.Node, active int, env *scope, data []byte) {
+	name := atom(n, data)
+	if name == "" || name[0] < 'A' || name[0] > 'Z' {
+		return
+	}
+	p := n.Parent()
+	if p.IsNull() {
+		return
+	}
+	if active < 0 {
+		if p.Type() == "assignment" && p.StartByte() == n.StartByte() && strings.ToUpper(name) == name && !p.Parent().IsNull() && p.Parent().Type() == "expression_statement" {
+			u := &g.units[0]
+			if u.Constants == nil {
+				u.Constants = map[string]int{}
+			}
+			if len(u.Constants) < maxSymbols {
+				u.Constants[name] = int(n.StartPoint().Row) + 1
+			}
+		}
+		return
+	}
+	switch p.Type() {
+	case "argument_list", "call", "function_definition", "attribute", "parameters", "assignment", "keyword_argument", "import_from_statement", "dotted_name", "aliased_import", "class_definition", "typed_parameter":
+		return
+	}
+	b := env.get(name)
+	if b.typ != "" || strings.HasPrefix(b.name, "@cb:") {
+		return
+	}
+	if b.name != "" {
+		name = b.name
+	}
+	g.annotated(active, int(n.StartPoint().Row)+1, name, ref{module: b.module, why: "value reference"})
+}
+
+func (g *graph) constants() error {
+	for i, u := range g.units {
+		if len(u.Constants) == 0 {
+			continue
+		}
+		names := make([]string, 0, len(u.Constants))
+		for name := range u.Constants {
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			line := u.Constants[name]
+			if len(g.Nodes) >= g.symbolLimit() {
+				return exceeded("definitions", len(g.Nodes)+1, g.symbolLimit()).at(g.paths[i], line)
+			}
+			g.Nodes = append(g.Nodes, node{File: i, Line: line, End: line, Kind: "constant", Name: name, lang: python})
+		}
+	}
+	return nil
 }
