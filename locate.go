@@ -14,6 +14,8 @@ type endpoint struct {
 	Indexed, Ambiguous, Inferred    bool     `json:",omitempty"`
 	Signals                         []string `json:",omitempty"`
 	raw, parts                      []string
+	signalIndex                     int
+	signalClipped                   bool
 	registerBase, fsmSignal         string
 }
 
@@ -59,14 +61,16 @@ func parseEndpoint(path, top string) (*endpoint, error) {
 	if len(p.raw) == 0 || len(p.raw) > 128 {
 		return nil, errors.New("expected a hierarchy path with 1 to 128 components")
 	}
-	if last := len(p.raw) - 1; last > 0 && endpointPin(p.raw[last-1], p.raw[last]) {
-		p.Pin = p.raw[last]
-		p.raw = p.raw[:last]
+	// Files are scanned before instance types are joined. Collect the
+	// possible register's sites now, but leave the whole path for locate.
+	p.signalIndex = len(p.raw) - 1
+	if last := p.signalIndex; last > 0 && endpointPin(p.raw[last-1], p.raw[last]) {
+		p.signalIndex--
 	}
 	for i, s := range p.raw {
 		name := indexSuffix.ReplaceAllString(s, "")
 		if !simpleName(name) {
-			if i == len(p.raw)-1 {
+			if i == p.signalIndex {
 				if match := decoratedRegister.FindStringSubmatch(s); match != nil && simpleName(match[1]) {
 					p.Indexed = true
 					p.registerBase = match[1]
@@ -76,10 +80,10 @@ func parseEndpoint(path, top string) (*endpoint, error) {
 			}
 			return nil, errors.New("expected numeric indices outside the terminal register, and valid field, bit or replica suffixes on it")
 		}
-		p.Indexed = p.Indexed || name != s
+		p.Indexed = p.Indexed || i <= p.signalIndex && name != s
 		p.parts = append(p.parts, name)
 	}
-	terminal := p.parts[len(p.parts)-1]
+	terminal := p.parts[p.signalIndex]
 	if p.registerBase != "" {
 		terminal = p.registerBase + "_reg"
 	}
@@ -97,7 +101,7 @@ func (g *graph) endpointSignals(i int, f file, r request, source *graph) error {
 		return nil
 	}
 	p := g.Location
-	name := p.parts[len(p.parts)-1]
+	name := p.parts[p.signalIndex]
 	base := regSuffix.ReplaceAllString(name, "")
 	if p.registerBase != "" {
 		name, base = p.registerBase, p.registerBase
@@ -126,7 +130,7 @@ func (g *graph) endpointSignals(i int, f file, r request, source *graph) error {
 		if err := part.trace(i, text, symbol, source.Nodes, source.units[0].VerilogDecls); err != nil {
 			return err
 		}
-		g.Clipped = g.Clipped || part.Clipped
+		p.signalClipped = p.signalClipped || part.Clipped
 		for _, s := range part.Flow {
 			if s.Name != symbol || (s.Kind != "declaration" && s.Kind != "write") {
 				continue
@@ -160,6 +164,10 @@ func (g *graph) locate(m macroIndex) error {
 	layers := make([]map[string]*chainGroup, len(p.parts)+1)
 	start, end, budget := 0, 0, g.edgeLimit()*4
 	for i, name := range p.parts {
+		// A terminal spelling such as CE must extend the resolved parent.
+		// Do not let a disconnected child elsewhere win a suffix tie.
+		possiblePin := i > p.signalIndex
+		parentStart, parentEnd := start, end
 		layer := map[string]*chainGroup{}
 		layers[i+1] = layer
 		for _, j := range byName[name] {
@@ -176,6 +184,7 @@ func (g *graph) locate(m macroIndex) error {
 					continue
 				}
 			}
+			scopeStart := from
 			parent := layers[from][s.Owner]
 			if strings.HasPrefix(s.Owner, "`") {
 				parent = nil
@@ -187,6 +196,22 @@ func (g *graph) locate(m macroIndex) error {
 					from = 0
 				}
 				if p.Top != "" && (from != 0 || p.Top != s.Owner) {
+					continue
+				}
+			}
+			if possiblePin {
+				if from != 0 && (parent == nil || scopeStart != parentEnd || from != parentStart) {
+					continue
+				}
+				// An explicit module or generate scope at the root can
+				// also spell a previously matched instance (u/CE).
+				if parent == nil && parentEnd > 0 && parentStart == 0 {
+					p.Ambiguous = true
+				}
+				// A recovered terminal or an unresolved type is evidence to
+				// report, but is insufficient to overrule a pin on its own.
+				if s.Recovered || strings.HasPrefix(s.Type, "`") || strings.HasPrefix(s.Owner, "`") {
+					p.Ambiguous = true
 					continue
 				}
 			}
@@ -204,6 +229,26 @@ func (g *graph) locate(m macroIndex) error {
 			if i+1-from >= end-start {
 				start, end = from, i+1
 			}
+		}
+		if possiblePin && end == i+1 {
+			// A child may exist in only one of two equally good parents.
+			// Choosing the longer chain must not erase that ambiguity.
+			owners := 0
+			for _, group := range layers[parentEnd] {
+				if group.start == parentStart {
+					owners++
+				}
+			}
+			p.Ambiguous = p.Ambiguous || owners > 1
+		}
+	}
+	limit := len(p.parts)
+	if p.signalIndex < limit-1 {
+		if end == limit {
+			p.Indexed = p.Indexed || p.raw[limit-1] != p.parts[limit-1]
+		} else {
+			limit--
+			p.Pin = p.raw[limit]
 		}
 	}
 	terminals := map[string]bool{}
@@ -234,20 +279,24 @@ func (g *graph) locate(m macroIndex) error {
 	p.Ambiguous = p.Ambiguous || len(terminals) > 1
 	p.Prefix = strings.Join(p.raw[:start], "/")
 	p.Matched = strings.Join(p.raw[start:end], "/")
-	p.Tail = strings.Join(p.raw[end:], "/")
+	p.Tail = strings.Join(p.raw[end:limit], "/")
 	g.Instances = chain
+	if end == limit {
+		// An instance consumes the last component. No provisional signal
+		// or truncation from its parent belongs to this result.
+		g.Flow = nil
+		return nil
+	}
+	g.Clipped = g.Clipped || p.signalClipped
 	// Hold FSM hints apart until every ordinary match has been considered.
 	// A missing intermediate instance must not shift the search to its parent.
 	allowHint := p.fsmSignal != "" && !p.Ambiguous && !g.Clipped &&
-		(end > 0 && end == len(p.parts)-1 || end == 0 && (p.Top != "" || len(p.parts) == 2))
+		(end > 0 && end == limit-1 || end == 0 && (p.Top != "" || limit == 2))
 	const maxCandidates = 400
 	var signals, hints []flowSite
 	for _, s := range g.Flow {
-		if end == len(p.parts) {
-			break
-		}
 		scope, _ := m.resolve(s.File, s.Line, s.Scope, true, false)
-		standalone := end == 0 && (p.Top == "" || scope == p.Top) && (len(p.parts) == 1 || len(p.parts) == 2 && p.parts[0] == scope)
+		standalone := end == 0 && (p.Top == "" || scope == p.Top) && (limit == 1 || limit == 2 && p.parts[0] == scope)
 		if !terminals[scope] && !standalone {
 			continue
 		}

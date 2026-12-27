@@ -132,6 +132,9 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 		local := false
 		kind := n.Type()
 		if !g.namesOnly {
+			if lang == javascript && kind == "statement_block" || lang == native && kind == "compound_statement" {
+				env = &scope{parent: env, block: true}
+			}
 			env.learn(n, kind, lang, data)
 		}
 		switch kind {

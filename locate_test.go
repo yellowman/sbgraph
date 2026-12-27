@@ -131,7 +131,7 @@ func TestLocateRAMPin(t *testing.T) {
 	}
 	for _, name := range []string{"lane[7]", "DINBDIN_extra[7]", "DINBDIN[1][2]", "ENARDEN[0]", "DINBDIN[7]/u_ram"} {
 		p, err := parseEndpoint("top/"+name, "")
-		if err != nil || p.Pin != "" {
+		if err != nil || p.Pin != "" || p.signalIndex != len(p.raw)-1 {
 			t.Errorf("misread hierarchy %q: %+v %v", name, p, err)
 		}
 	}
@@ -272,7 +272,7 @@ func TestVivadoPrimitivePins(t *testing.T) {
 		"tile/A[13]", "tile/B[0]", "tile/CEB2", "RAMA/WADR0/u", "RAMA/WADR0[1]", "RAMH/ADR5", "DSP_A_B_DATA_INST/A[1][0]", "DSP_A_B_DATA_INST/B[0]/core", "other_DSP_A_B_DATA_INST/A[13]", "tile/ADDR_A[0]", "tile/ADR0", "mem_reg_uram_8/ADDR_A[0][1]",
 	} {
 		p, err := parseEndpoint(path, "")
-		if err != nil || p.Pin != "" {
+		if err != nil || p.Pin != "" || p.signalIndex != len(p.raw)-1 {
 			t.Errorf("misread hierarchy %q: %+v %v", path, p, err)
 		}
 	}

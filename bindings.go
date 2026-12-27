@@ -11,6 +11,7 @@ type scope struct {
 	returns map[string]string
 	locals  map[string]binding
 	parent  *scope
+	block   bool
 }
 
 func (s *scope) set(k string, v binding) {
@@ -51,6 +52,25 @@ func lastPart(s string) string {
 	}
 	return s
 }
+
+// A declaration shadows an outer binding even before we know its type.
+// Assignments follow a visible declaration, and var belongs to the current
+// function. Never change a captured binding while scanning a nested function.
+func (s *scope) jsTarget(name string, declaration, functionVar bool) *scope {
+	for cur := s; ; cur = cur.parent {
+		_, found := cur.locals[name]
+		if !cur.block || !functionVar && (found || declaration) {
+			if declaration && (!functionVar || !found) {
+				if cur.locals == nil {
+					cur.locals = map[string]binding{}
+				}
+				cur.locals[name] = binding{}
+			}
+			return cur
+		}
+	}
+}
+
 func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 	field := n.ChildByFieldName
 	switch kind {
@@ -138,10 +158,20 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 		if lang == native {
 			left = field("declarator")
 		}
-		if right.IsNull() || left.IsNull() {
+		if left.IsNull() {
 			return
 		}
 		name := identifier(left, data)
+		dst := s
+		if lang == javascript {
+			if left.Type() != "identifier" || name == "" {
+				return
+			}
+			dst = s.jsTarget(name, kind == "variable_declarator", n.Parent().Type() == "variable_declaration")
+		}
+		if right.IsNull() {
+			return
+		}
 		switch right.Type() {
 		case "identifier":
 			alias := identifier(right, data)
@@ -149,7 +179,7 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 			if b == (binding{}) {
 				b.name = alias
 			}
-			s.set(name, b)
+			dst.set(name, b)
 		case "new_expression", "object_creation_expression", "call":
 			target := right.ChildByFieldName("constructor")
 			if lang == java {
@@ -168,7 +198,7 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 				}
 			}
 			if len(typ) > 0 && typ[0] >= 'A' && typ[0] <= 'Z' {
-				s.set(name, binding{typ: typ})
+				dst.set(name, binding{typ: typ})
 			}
 		}
 	}

@@ -119,3 +119,10 @@ RTL or establish timing closure.
 
 Results for real projects can contain hierarchy names, source paths and
 build arguments. Review them before sharing.
+
+## Check a change to locate
+
+[Compare two sbgraph builds against Vivado's cell and pin inventory](regression.md).
+This separate experiment also checks bare cell names, RTL signal sites,
+ambiguity, inferred state variables and parser recovery. The tracing example
+above still works on its own.

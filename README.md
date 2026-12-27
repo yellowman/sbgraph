@@ -270,6 +270,15 @@ path itself is optional.
   definitions. `Prefix` and `Tail` show the parts left unmatched.
 - Numeric indices are ignored during source lookup and retained in the
   output. This cannot tell whether a particular lane was elaborated.
+- A terminal such as `CE` can also name a child instance. A connected
+  child in the resolved parent takes precedence over a pin spelling.
+  The child stays in `Matched` with its index and has no register sites.
+  A genuine pin retains the register's signal candidates. An unrelated
+  instance with the same name cannot take them away.
+- Competing parents or definitions set `Location.Ambiguous`. A terminal
+  found only by token recovery or with an unresolved macro type cannot
+  displace a pin by itself. The pin stays visible with `Ambiguous` set.
+  Earlier recovered links in a chosen chain keep their `Recovered` flags.
 - Vivado block RAM pins such as `DINBDIN[7]` and `WEBWE[0]` keep their
   bit select in `Location.Pin`. For `a_word_cache_q_reg/DINBDIN[7]`,
   the source candidate is `a_word_cache_q`. The pin index alone does
