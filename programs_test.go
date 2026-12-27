@@ -95,3 +95,25 @@ func TestCallbackDiagnostics(t *testing.T) {
 		t.Fatal(err, g.Unresolved, len(g.calls), n)
 	}
 }
+
+func TestProgramSameFile(t *testing.T) {
+	root := t.TempDir()
+	for path, src := range map[string]string{
+		"Makefile": "PROG=demo\nSRCS=ipc.c\n",
+		"ipc.c":    "static void now(void){}\nvoid send_msg(void){now();}\nvoid record(void){send_msg();}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, action := range []string{"callers", "explore", "callees"} {
+		var buf bytes.Buffer
+		name := "send_msg"
+		if action == "callees" {
+			name = "record"
+		}
+		if err := cli([]string{"-root", root, "-program", "demo", action, name}, &buf); err != nil || !strings.Contains(buf.String(), "[program demo]") {
+			t.Fatal(err, buf.String())
+		}
+	}
+}

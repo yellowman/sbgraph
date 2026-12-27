@@ -196,6 +196,12 @@ sbgraph context "where do we choose the sandbox profile"
 - `context` ranks task words against symbols, owners and paths and shows
   source excerpts and call paths. It uses no model or embedding service.
 
+For C functions, `implementations` lists indexed definitions with bodies.
+Run `macros` alone to page through definitions or supply a name to include
+uses and undefinitions. A unique definition behind a conditional include
+has a location and a conditional label. Conflicting possibilities stay
+ambiguous. Expressions without a known call target remain unexpanded.
+
 The first four actions return up to 50 rows. `context` defaults to three
 matches. Set `-limit` to change the count. Repeat a query on unchanged input with the returned zero-based `-offset`.
 JSON pages carry `NextOffset` when another page exists. Use `-page-bytes 10000`

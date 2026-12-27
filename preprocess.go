@@ -223,7 +223,7 @@ func (u *unit) scanDirectives(ext, text string, r request, emit func(macroSite))
 			}
 			name = strings.Clone(name)
 			u.Macros[name] = append(u.Macros[name], d)
-			if emit != nil && name == r.Symbol {
+			if emit != nil && (name == r.Symbol || r.Symbol == "" && op == "define") {
 				body := strings.TrimSpace(arg[len(name):])
 				if len(body) > 256 {
 					body = body[:256] + "..."

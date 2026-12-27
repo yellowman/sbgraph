@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -86,6 +87,11 @@ func (g *graph) macroIndex(r request, index map[string][]int) macroIndex {
 func (m macroIndex) find(file, line int, name string, path []int, budget *int) (macroDef, int) {
 	u := m.units[file]
 	d, _ := u.localMacro(name, line)
+	// An unresolved condition with multiple preceding definitions cannot
+	// be attributed to the last spelling alone.
+	if d.Conditional && u.Macros[name][0].Line != d.Line {
+		return macroDef{Conditional: true}, file
+	}
 	if u.literals != nil {
 		if at := u.literals[m.names[name]]; at > 0 && at < line {
 			d.Line = at
@@ -116,13 +122,20 @@ func (m macroIndex) find(file, line int, name string, path []int, budget *int) (
 			return macroDef{Conditional: true}, file
 		}
 		next, j := m.find(h.file, math.MaxInt, name, path, budget)
-		if next.Conditional {
+		if next.Conditional && next.Line == 0 {
 			return next, j
 		}
 		if next.Line == 0 {
 			continue
 		}
-		if h.conditional || d.Line != 0 && !d.Undef && !next.Undef && (d.Target != next.Target || d.Function != next.Function) {
+		// Preserve the unique definition through conditional includes. A second
+		// unconditional path to that same directive establishes visibility.
+		next.Conditional = next.Conditional || h.conditional
+		if owner == j && d.Line == next.Line {
+			d.Conditional = d.Conditional && next.Conditional
+			continue
+		}
+		if d.Line != 0 && (d.Conditional || next.Conditional || !d.Undef && !next.Undef && (d.Target != next.Target || d.Function != next.Function)) {
 			return macroDef{Conditional: true}, file
 		}
 		d, owner = next, j
@@ -161,6 +174,9 @@ func (m macroIndex) resolve(file, line int, word string, hdl, call bool) (string
 			}
 		}
 		if d.Conditional {
+			if d.Line > 0 {
+				return "", &macroRef{word, "conditional", owner, d.Line}
+			}
 			return "", &macroRef{word, "ambiguous", -1, 0}
 		}
 		if d.Undef || d.Function && !call {
@@ -219,6 +235,9 @@ func (g *graph) resolveMacros(r request, index map[string][]int) macroIndex {
 		g.calls[i].name = target
 		if target == "" {
 			g.unexpanded++
+			if g.diagnostics != nil && origin.File >= 0 && origin.Line > 0 {
+				c.name += fmt.Sprintf(" (see %s:%d)", g.paths[origin.File], origin.Line)
+			}
 			g.unresolvedSite(c, "macro "+origin.Status)
 			continue
 		}

@@ -17,14 +17,15 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.4.4"
+const version = "1.4.5"
 const usage = `sbgraph [options] outline [FILE] | dependencies | cycles | unresolved
 sbgraph [options] references|implementations SYMBOL
 sbgraph [options] affected FILE [FILE ...]
 sbgraph [options] context "TASK"
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY
-sbgraph [options] query|callers|callees|impact|macros SYMBOL
+sbgraph [options] macros [SYMBOL]
+sbgraph [options] query|callers|callees|impact SYMBOL
 sbgraph [options] [-offset N] [-page-bytes N] flow SYMBOL
 sbgraph [options] search|explore QUERY
 sbgraph --tool-schema    print the model function declaration as JSON
@@ -114,7 +115,7 @@ func cli(args []string, out io.Writer) error {
 		}
 	case "macros":
 		req.Symbol = strings.TrimPrefix(req.Symbol, "`")
-		if fs.NArg() != 2 || !simpleName(req.Symbol) {
+		if fs.NArg() > 2 || (fs.NArg() == 2 && !simpleName(req.Symbol)) {
 			return errors.New("expected a macro name")
 		}
 		// Uses must come from the current text, not compressed graph facts.
@@ -483,7 +484,7 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 			if s.Body != "" {
 				fmt.Fprintf(out, " %s", s.Body)
 			}
-			if s.Conditional {
+			if s.Conditional && (s.Origin == nil || s.Origin.Status != "conditional") {
 				fmt.Fprint(out, " [conditional]")
 			}
 			if s.Origin != nil {

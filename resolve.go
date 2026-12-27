@@ -376,7 +376,7 @@ func (g *graph) link(r request) error {
 			if why == "" && from.lang == native && strings.HasSuffix(g.paths[g.Nodes[id].File], ".h") && from.File != g.Nodes[id].File {
 				why = "header"
 			}
-			if why == "" && from.lang == native && from.File != g.Nodes[id].File {
+			if why == "" && from.lang == native && (from.File != g.Nodes[id].File || r.Program != "") {
 				why = g.programs.evidence(from.File, g.Nodes[id].File)
 			}
 			if why == "member" {

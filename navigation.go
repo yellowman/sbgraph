@@ -151,6 +151,13 @@ func (g *graph) fileReport(r request) error {
 }
 
 func (g *graph) implementations(r request) {
+	// The C reader records function bodies only. A prototype alone is not
+	// evidence of an implementation.
+	for _, n := range g.Nodes {
+		if n.lang == native && n.Name == r.Symbol && n.End >= n.Line && (strings.HasSuffix(g.paths[n.File], ".c") || strings.HasSuffix(g.paths[n.File], ".h")) && n.stop > n.begin {
+			g.report(r, n.File, n.Line, "C function definition", n.Name)
+		}
+	}
 	pkg, interfaces, concrete := g.methodSets()
 	// Match the complete known method set, including signatures. Report
 	// structural matches as candidates because embedding may add constraints.

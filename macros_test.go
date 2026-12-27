@@ -247,3 +247,33 @@ func TestLargeHeaderMacroStorage(t *testing.T) {
 		}
 	}
 }
+
+func TestMacroInventoryAndVisibility(t *testing.T) {
+	files := []file{{"main.c", "#ifdef USE\n#include \"cfg.h\"\n#endif\nint run(){return MASK(2);}\n"}, {"cfg.h", "#define MASK(x) ((x)&1)\n#define Y 1\n#undef Y\n"}}
+	all := scanRequest(t, request{Action: "macros", Limit: 1}, files...)
+	if all.Total != 2 || all.NextOffset != 1 || all.Macros[0].Name != "MASK" {
+		t.Fatal(all)
+	}
+	named := scanRequest(t, request{Action: "macros", Symbol: "MASK"}, files...)
+	origin := named.Macros[0].Origin
+	if origin == nil || origin.Status != "conditional" || origin.File != 1 || origin.Line != 1 {
+		t.Fatal(origin)
+	}
+	files[0].Text = "#ifdef USE\n#include \"cfg.h\"\n#endif\n#include \"cfg.h\"\nint run(){return MASK(2);}\n"
+	named = scanRequest(t, request{Action: "macros", Symbol: "MASK"}, files...)
+	if named.Macros[0].Origin.Status != "unexpanded" {
+		t.Fatal(named.Macros)
+	}
+	files[0].Text = "#ifdef USE\n#include \"cfg.h\"\n#else\n#include \"other.h\"\n#endif\nint run(){return MASK(2);}\n"
+	named = scanRequest(t, request{Action: "macros", Symbol: "MASK"}, append(files, file{"other.h", "#define MASK(x) alt(x)"})...)
+	if named.Macros[0].Origin.Status != "ambiguous" {
+		t.Fatal(named.Macros)
+	}
+}
+
+func TestCBodyLookup(t *testing.T) {
+	g := scanRequest(t, request{Action: "implementations", Symbol: "send_msg"}, file{"a.h", "void send_msg(void);"}, file{"a.c", "void send_msg(void){}"})
+	if len(g.Findings) != 1 || g.Findings[0].File != 1 {
+		t.Fatal(g.Findings)
+	}
+}
