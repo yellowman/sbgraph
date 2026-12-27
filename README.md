@@ -278,6 +278,11 @@ path itself is optional.
 Join the result back to the original path in the tool report. Take fanout,
 placement and delay from that report. The lookup does not open a checkpoint.
 
+The [Vivado example](examples/vivado/README.md) uses `sbgraph -json locate`
+to trace both ends of a timing path to RTL declarations and writes. It
+includes a synthetic report and a small design so you can try it without
+Vivado.
+
 ## Execution
 
 The directory command accepts 32,768 supported files, 50,000 entries,
