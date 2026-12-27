@@ -1,7 +1,33 @@
+<div align="center">
+
 # sbgraph
 
-Find definitions, trace callers and inspect a change across a source tree.
-sbgraph builds the graph in memory and writes text or JSON to stdout. It
+**Trace a call. Follow a signal. See what a change could touch.**
+
+One Go binary · 12 queries · Runs locally · [MIT licensed](LICENSE)
+
+[Build](#build) · [Commands](#commands) · [Language coverage](#coverage) · [AI agents](#model-tools)
+
+</div>
+
+sbgraph maps source code for developers and coding agents. Start with a
+function name and see its definition alongside the call paths in and out.
+Or paste a pin from an FPGA timing report and find candidate declarations
+and writes in the RTL.
+
+**Which output paths need testing after a change to `flowRow`?**
+Ask sbgraph about its own source.
+
+```console
+$ sbgraph callers flowRow
+cli.go:322 flowPage (line 334) -> cli.go:347 flowRow [by name]
+cli.go:351 render (line 456) -> cli.go:347 flowRow [by name]
+```
+
+Check both paged and full output. The line numbers take you to the calls,
+and `[by name]` tells you how sbgraph inferred each link.
+
+The graph lives in memory. Results go to stdout as text or JSON. sbgraph
 never executes project code or contacts a server. Disk caching is opt-in.
 
 ## Build
@@ -14,7 +40,7 @@ git clone https://github.com/yellowman/sbgraph.git
 cd sbgraph
 go test ./...
 go build -trimpath -o sbgraph .
-./sbgraph callers goType
+./sbgraph callers flowRow
 go install .
 ```
 
