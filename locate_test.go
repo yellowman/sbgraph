@@ -134,3 +134,27 @@ func TestDecoratedRegister(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainVerilogBuildSelectsRegisterWrite(t *testing.T) {
+	header := file{"select.vh", "`ifdef FPGA\n`define CORE fpga_impl\n`else\n`define CORE sim_impl\n`endif\n"}
+	board := file{"board.v", "`include \"select.vh\"\nmodule board;\n `CORE u();\nendmodule\n"}
+	impl := file{"impl.v", "module fpga_impl;\n reg word_q;\n initial word_q = 1;\nendmodule\nmodule sim_impl;\n reg word_q;\n initial word_q = 0;\nendmodule\n"}
+	for _, tc := range []struct {
+		fpga          bool
+		module        string
+		define, write int
+	}{{true, "fpga_impl", 2, 3}, {false, "sim_impl", 4, 7}} {
+		g := scanRequest(t, request{Action: "locate", Top: "board", Symbol: "u/word_q_reg[0]/Q", Defines: map[string]bool{"FPGA": tc.fpga}}, header, board, impl)
+		if len(g.Instances) != 1 || g.Instances[0].Type != tc.module {
+			t.Fatalf("FPGA=%v: %+v", tc.fpga, g.Instances)
+		}
+		origin := g.Instances[0].TypeMacro
+		if origin == nil || origin.File != 0 || origin.Line != tc.define {
+			t.Fatalf("FPGA=%v: %+v", tc.fpga, origin)
+		}
+		want := []flowSite{{2, tc.write - 1, tc.module, "word_q", "declaration"}, {2, tc.write, tc.module, "word_q", "write"}}
+		if !slices.Equal(g.Flow, want) {
+			t.Fatalf("FPGA=%v: %+v", tc.fpga, g.Flow)
+		}
+	}
+}
