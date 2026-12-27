@@ -25,6 +25,23 @@ var pinName = regexp.MustCompile(`^(C|CE|D|Q|R|S|CLR|PRE|CLK|RST|SET|EN|WE|I[0-9
 var ramPin = regexp.MustCompile(`^(?:(?:DINADIN|DINBDIN|DINPADINP|DINPBDINP|DOUTADOUT|DOUTBDOUT|DOUTPADOUTP|DOUTPBDOUTP|ADDRARDADDR|ADDRBWRADDR|WEA|WEBWE)(?:\[[0-9]+\])?|` +
 	`ADDRENA|ADDRENB|ENARDEN|ENBWREN|REGCEAREGCE|REGCEB|RSTRAMARSTRAM|RSTRAMB|RSTREGARSTREG|RSTREGB)$`)
 
+// These short port names can also be instance arrays. Require a matching
+// primitive cell spelling immediately before the final component.
+var (
+	lutRAMCell      = regexp.MustCompile(`^(?:RAM[A-H]|RAM[DS]32)$`)
+	lutRAMAddress   = regexp.MustCompile(`^[RW]?ADR[0-4]$`)
+	ultraRAMCell    = regexp.MustCompile(`(?:_reg_uram_[0-9]+|^URAM288(?:_BASE)?)$`)
+	ultraRAMAddress = regexp.MustCompile(`^ADDR_[AB](?:\[[0-9]+\])?$`)
+	dspDataPin      = regexp.MustCompile(`^(?:CE[AB][12]|[AB]\[[0-9]+\])$`)
+)
+
+func endpointPin(cell, pin string) bool {
+	return pinName.MatchString(pin) || ramPin.MatchString(pin) ||
+		lutRAMAddress.MatchString(pin) && lutRAMCell.MatchString(cell) ||
+		ultraRAMAddress.MatchString(pin) && ultraRAMCell.MatchString(cell) ||
+		cell == "DSP_A_B_DATA_INST" && dspDataPin.MatchString(pin)
+}
+
 // Decorations belong to the synthesized terminal cell, never an instance
 // or generate label. Keep the cell verbatim for the hierarchy join.
 var decoratedRegister = regexp.MustCompile(`^([A-Za-z_][A-Za-z_0-9$]*)_reg(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z_0-9$]*)\])+(?:_rep(?:__[0-9]+)?|_replica(?:_[0-9]+)?)?$`)
@@ -42,7 +59,7 @@ func parseEndpoint(path, top string) (*endpoint, error) {
 	if len(p.raw) == 0 || len(p.raw) > 128 {
 		return nil, errors.New("expected a hierarchy path with 1 to 128 components")
 	}
-	if last := len(p.raw) - 1; last > 0 && (pinName.MatchString(p.raw[last]) || ramPin.MatchString(p.raw[last])) {
+	if last := len(p.raw) - 1; last > 0 && endpointPin(p.raw[last-1], p.raw[last]) {
 		p.Pin = p.raw[last]
 		p.raw = p.raw[:last]
 	}

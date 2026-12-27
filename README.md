@@ -269,6 +269,10 @@ path itself is optional.
   bit select in `Location.Pin`. For `a_word_cache_q_reg/DINBDIN[7]`,
   the source candidate is `a_word_cache_q`. The pin index alone does
   not identify an RTL bit.
+- For short primitive pin names, locate checks the immediate cell too.
+  Examples include `RAMA/WADR0`, `RAMH/ADR0`, `mem_reg_uram_8/ADDR_A[0]`
+  and `DSP_A_B_DATA_INST/A[13]`. An ordinary `tile/A[13]` stays in the
+  hierarchy. Pin recognition alone does not establish a source match.
 - The final register can include field names and replica suffixes after
   indices, as in `foo_reg[3]_rep__6/Q` or `cmd_q_reg[epoch][10]/D`.
   The path, terminal spelling and pin stay intact. Only the source lookup

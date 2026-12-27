@@ -245,3 +245,30 @@ func TestFSMConditionalWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestVivadoPrimitivePins(t *testing.T) {
+	f := file{"mem.sv", "module top;\n logic [7:0] mem;\n initial mem = 0;\nendmodule\n"}
+	for _, tc := range []struct{ cell, pin string }{
+		{"RAMA", "WADR0"}, {"RAMH", "ADR0"}, {"RAMB", "RADR4"},
+		{"mem_reg_uram_8", "ADDR_A[0]"}, {"mem_reg_uram_8", "ADDR_B[22]"},
+		{"mul/DSP_A_B_DATA_INST", "CEB2"},
+		{"offset_reg/DSP_A_B_DATA_INST", "A[13]"},
+		{"stride_reg/DSP_A_B_DATA_INST", "B[0]"},
+	} {
+		path := tc.cell + "/" + tc.pin
+		g := scanRequest(t, request{Action: "locate", Symbol: path, Top: "top"}, f)
+		p := g.Location
+		if p.Path != path || p.Tail != tc.cell || p.Pin != tc.pin {
+			t.Errorf("%s: %+v", path, p)
+		}
+		if tc.cell == "mem_reg_uram_8" && (!slices.Equal(p.Signals, []string{"mem"}) || len(g.Flow) != 2) {
+			t.Errorf("%s: %+v", path, g.Flow)
+		}
+	}
+	for _, path := range []string{"tile/A[13]", "tile/B[0]", "tile/CEB2", "RAMA/WADR0/u", "RAMA/WADR0[1]", "RAMH/ADR5", "DSP_A_B_DATA_INST/A[1][0]", "DSP_A_B_DATA_INST/B[0]/core", "other_DSP_A_B_DATA_INST/A[13]", "tile/ADDR_A[0]", "tile/ADR0", "mem_reg_uram_8/ADDR_A[0][1]"} {
+		p, err := parseEndpoint(path, "")
+		if err != nil || p.Pin != "" {
+			t.Errorf("misread hierarchy %q: %+v %v", path, p, err)
+		}
+	}
+}
