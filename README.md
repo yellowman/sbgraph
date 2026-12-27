@@ -239,6 +239,10 @@ path itself is optional.
   definitions. `Prefix` and `Tail` show the parts left unmatched.
 - Numeric indices are ignored during source lookup and retained in the
   output. This cannot tell whether a particular lane was elaborated.
+- The final register can include field names and replica suffixes after
+  indices, as in `foo_reg[3]_rep__6/Q` or `cmd_q_reg[epoch][10]/D`.
+  The path, terminal spelling and pin stay intact. Only the source lookup
+  uses `foo` or `cmd_q`. Intermediate components still require numeric indices.
 - `Flow` shows candidate declarations and writes in the selected module,
   using the literal cell name or common register, replica and memory
   suffixes. These are module-level hints, including when part of the tail

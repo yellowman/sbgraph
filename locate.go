@@ -14,10 +14,16 @@ type endpoint struct {
 	Indexed, Ambiguous              bool     `json:",omitempty"`
 	Signals                         []string `json:",omitempty"`
 	raw, parts                      []string
+	registerBase                    string
 }
 
 var indexSuffix = regexp.MustCompile(`(\[[0-9]+\])+$`)
 var pinName = regexp.MustCompile(`^(C|CE|D|Q|R|S|CLR|PRE|CLK|RST|SET|EN|WE|I[0-9]*|O|DI|DO|EN_[AB]|CLKARDCLK|CLKBWRCLK)$`)
+
+// Decorations belong to the synthesized terminal cell, never an instance
+// or generate label. Keep the cell verbatim for the hierarchy join.
+var decoratedRegister = regexp.MustCompile(`^([A-Za-z_][A-Za-z_0-9$]*)_reg(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z_0-9$]*)\])+(?:_rep__[0-9]+)?$`)
+
 var regSuffix = regexp.MustCompile(`_reg(_rep__[0-9]+|_(bram|uram)_[0-9]+)?$`)
 
 func parseEndpoint(path, top string) (*endpoint, error) {
@@ -33,10 +39,18 @@ func parseEndpoint(path, top string) (*endpoint, error) {
 		p.Pin = p.raw[last]
 		p.raw = p.raw[:last]
 	}
-	for _, s := range p.raw {
+	for i, s := range p.raw {
 		name := indexSuffix.ReplaceAllString(s, "")
 		if !simpleName(name) {
-			return nil, errors.New("expected hierarchy names with optional numeric indices")
+			if i == len(p.raw)-1 {
+				if match := decoratedRegister.FindStringSubmatch(s); match != nil && simpleName(match[1]) {
+					p.Indexed = true
+					p.registerBase = match[1]
+					p.parts = append(p.parts, s)
+					continue
+				}
+			}
+			return nil, errors.New("expected numeric indices outside the terminal register, and valid field, bit or replica suffixes on it")
 		}
 		p.Indexed = p.Indexed || name != s
 		p.parts = append(p.parts, name)
@@ -54,6 +68,9 @@ func (g *graph) endpointSignals(i int, f file, r request, source *graph) error {
 	p := g.Location
 	name := p.parts[len(p.parts)-1]
 	base := regSuffix.ReplaceAllString(name, "")
+	if p.registerBase != "" {
+		name, base = p.registerBase, p.registerBase
+	}
 	if base == "" || !strings.Contains(f.Text, base) {
 		return nil
 	}

@@ -118,3 +118,19 @@ func TestLocateExternalAndDuplicate(t *testing.T) {
 		t.Fatalf("duplicates: %+v", g)
 	}
 }
+
+func TestDecoratedRegister(t *testing.T) {
+	for _, tail := range []string{"busy_q_reg[3]_rep__6", "busy_q_reg[epoch][10]", "busy_q_reg[epoch][10]_rep__4", "busy_q_reg[3][2]_rep__0"} {
+		path := "u_tile/lane[1]/u_core/" + tail + "/D"
+		g := scanRequest(t, request{Action: "locate", Symbol: path, Top: "board"}, file{"design.sv", hierarchySource})
+		p := g.Location
+		if p.Path != path || p.Pin != "D" || p.Tail != tail || !p.Indexed || p.Matched != "u_tile/lane[1]/u_core" || !slices.Equal(p.Signals, []string{"busy_q"}) || len(g.Flow) != 2 || g.Flow[1].Kind != "write" {
+			t.Fatalf("%s: %+v %+v", path, p, g.Flow)
+		}
+	}
+	for _, bad := range []string{"bad[epoch][10]", "busy_q_reg[3]_rep__", "busy_q_reg[3]_rep__-1", "busy_q_reg[3]_rep__1tail", "busy_q_reg[][3]", "busy_q_reg[3:0]", "busy_q_reg[-1]", "busy_q_reg[bad name][2]", "busy_q_reg[epoch][3", "busy_q_reg[3]_rep__2/u", "busy_q_reg[field]/u", "busy_q_reg[0]_rep__3[2]"} {
+		if _, err := parseEndpoint("core/"+bad+"/D", ""); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
