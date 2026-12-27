@@ -120,7 +120,10 @@ func TestLocateExternalAndDuplicate(t *testing.T) {
 }
 
 func TestDecoratedRegister(t *testing.T) {
-	for _, tail := range []string{"busy_q_reg[3]_rep__6", "busy_q_reg[epoch][10]", "busy_q_reg[epoch][10]_rep__4", "busy_q_reg[3][2]_rep__0"} {
+	for _, tail := range []string{
+		"busy_q_reg[0]_rep", "busy_q_reg[3]_replica", "busy_q_reg[1]_replica_1",
+		"busy_q_reg[3]_rep__6", "busy_q_reg[epoch][10]", "busy_q_reg[epoch][10]_rep__4", "busy_q_reg[3][2]_rep__0",
+	} {
 		path := "u_tile/lane[1]/u_core/" + tail + "/D"
 		g := scanRequest(t, request{Action: "locate", Symbol: path, Top: "board"}, file{"design.sv", hierarchySource})
 		p := g.Location
@@ -128,7 +131,11 @@ func TestDecoratedRegister(t *testing.T) {
 			t.Fatalf("%s: %+v %+v", path, p, g.Flow)
 		}
 	}
-	for _, bad := range []string{"bad[epoch][10]", "busy_q_reg[3]_rep__", "busy_q_reg[3]_rep__-1", "busy_q_reg[3]_rep__1tail", "busy_q_reg[][3]", "busy_q_reg[3:0]", "busy_q_reg[-1]", "busy_q_reg[bad name][2]", "busy_q_reg[epoch][3", "busy_q_reg[3]_rep__2/u", "busy_q_reg[field]/u", "busy_q_reg[0]_rep__3[2]"} {
+	for _, bad := range []string{
+		"busy_q_reg[0]_rep_5", "busy_q_reg[3]_replica_", "busy_q_reg[1]_replica__5",
+		"busy_q_reg[1]_replica_1/u", "busy_q_reg[3]_replica_1tail",
+		"bad[epoch][10]", "busy_q_reg[3]_rep__", "busy_q_reg[3]_rep__-1", "busy_q_reg[3]_rep__1tail", "busy_q_reg[][3]", "busy_q_reg[3:0]", "busy_q_reg[-1]", "busy_q_reg[bad name][2]", "busy_q_reg[epoch][3", "busy_q_reg[3]_rep__2/u", "busy_q_reg[field]/u", "busy_q_reg[0]_rep__3[2]",
+	} {
 		if _, err := parseEndpoint("core/"+bad+"/D", ""); err == nil {
 			t.Errorf("accepted %q", bad)
 		}

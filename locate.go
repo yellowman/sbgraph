@@ -22,7 +22,7 @@ var pinName = regexp.MustCompile(`^(C|CE|D|Q|R|S|CLR|PRE|CLK|RST|SET|EN|WE|I[0-9
 
 // Decorations belong to the synthesized terminal cell, never an instance
 // or generate label. Keep the cell verbatim for the hierarchy join.
-var decoratedRegister = regexp.MustCompile(`^([A-Za-z_][A-Za-z_0-9$]*)_reg(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z_0-9$]*)\])+(?:_rep__[0-9]+)?$`)
+var decoratedRegister = regexp.MustCompile(`^([A-Za-z_][A-Za-z_0-9$]*)_reg(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z_0-9$]*)\])+(?:_rep(?:__[0-9]+)?|_replica(?:_[0-9]+)?)?$`)
 
 var regSuffix = regexp.MustCompile(`_reg(_rep__[0-9]+|_(bram|uram)_[0-9]+)?$`)
 
