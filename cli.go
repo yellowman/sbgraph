@@ -17,7 +17,7 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.3.8"
+const version = "1.3.9"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY
@@ -150,24 +150,18 @@ func cli(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if !*bounded {
-			g, err = directoryGraph(dir, paths, req, cache)
+		g, err = directoryGraph(dir, paths, req, cache, *bounded)
+		if err != nil {
+			return err
+		}
+		if *bounded {
+			// Retain the stream output ceiling without encoding source into a pipe.
+			b, err := json.Marshal(g)
 			if err != nil {
 				return err
 			}
-		} else {
-			reader, writer := io.Pipe()
-			done := make(chan struct{})
-			go func() { defer close(done); writer.CloseWithError(feed(dir, paths, req, writer)) }()
-			var buf bytes.Buffer
-			err = runIndex(reader, &buf, cache)
-			reader.Close()
-			<-done
-			if err != nil {
-				return err
-			}
-			if err = json.Unmarshal(buf.Bytes(), &g); err != nil {
-				return err
+			if len(b) > 4<<20 {
+				return exceeded("output_json_bytes", len(b), 4<<20)
 			}
 		}
 		if cache != nil {
@@ -297,25 +291,6 @@ func readSource(root *os.Root, path string, remaining, total int) ([]byte, error
 		return nil, over(int64(len(data)))
 	}
 	return data, err
-}
-func feed(root *os.Root, paths []string, req request, w io.Writer) error {
-	enc := json.NewEncoder(w)
-	remaining := maxBytes
-	for _, path := range paths {
-		data, err := readSource(root, path, remaining, maxBytes)
-		if err != nil {
-			return err
-		}
-		remaining -= len(data)
-		if err = enc.Encode(struct {
-			file
-			request
-		}{file{path, string(data)}, req}); err != nil {
-			return err
-		}
-		req = request{}
-	}
-	return nil
 }
 
 // Page by whole rows. Include at least one row so the caller can advance.

@@ -12,7 +12,7 @@ import (
 // lookups. Retain matching locations, never link a partial graph.
 func definitions(root *os.Root, paths []string, r request) (graph, error) {
 	if len(r.Values) > 0 {
-		return directoryGraph(root, paths, r, nil)
+		return directoryGraph(root, paths, r, nil, false)
 	}
 	g := graph{paths: paths, namesOnly: true}
 	remaining := 1 << 30
@@ -63,7 +63,7 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 		for name, defs := range part.units[0].Macros {
 			for _, d := range defs {
 				if d.Target != "" && (name == r.Symbol || d.Target == r.Symbol || r.Action == "search" && score(node{Name: d.Target}, path, query, tokens) > 0) {
-					return directoryGraph(root, paths, r, nil)
+					return directoryGraph(root, paths, r, nil, false)
 				}
 			}
 		}
@@ -108,8 +108,8 @@ func (g *graph) edgeLimit() int {
 	}
 	return maxEdges
 }
-func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (graph, error) {
-	g := graph{large: true, paths: paths, namesOnly: cache == nil && (r.Action == "outline" || r.Action == "query" || r.Action == "search")}
+func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot, bounded bool) (graph, error) {
+	g := graph{large: !bounded, paths: paths, namesOnly: cache == nil && (r.Action == "outline" || r.Action == "query" || r.Action == "search")}
 	if r.Action == "locate" {
 		p, err := parseEndpoint(r.Symbol, r.Top)
 		if err != nil {
@@ -117,10 +117,14 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 		}
 		g.Location = p
 	}
-	remaining := 1 << 30
+	total := 1 << 30
+	if bounded {
+		total = maxBytes
+	}
+	remaining := total
 	var pack packer
 	for i, path := range paths {
-		data, err := readSource(root, path, remaining, 1<<30)
+		data, err := readSource(root, path, remaining, total)
 		if err != nil {
 			return g, err
 		}

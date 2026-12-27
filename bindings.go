@@ -95,7 +95,7 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 			if p.Type() == "import_from_statement" {
 				m := atom(p.ChildByFieldName("module_name"), data)
 				if name != m {
-					s.set(name, binding{name: name, module: strings.ReplaceAll(m, ".", "/")})
+					s.set(name, binding{name: name, module: pythonModule(m)})
 				}
 			} else if p.Type() == "import_statement" {
 				s.set(name, binding{module: strings.ReplaceAll(name, ".", "/")})
@@ -105,7 +105,7 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 		a := atom(field("alias"), data)
 		path := atom(field("name"), data)
 		if p := n.Parent(); p.Type() == "import_from_statement" {
-			s.set(a, binding{name: path, module: strings.ReplaceAll(atom(p.ChildByFieldName("module_name"), data), ".", "/")})
+			s.set(a, binding{name: path, module: pythonModule(atom(p.ChildByFieldName("module_name"), data))})
 		} else {
 			s.set(a, binding{module: strings.ReplaceAll(path, ".", "/")})
 		}

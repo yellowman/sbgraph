@@ -55,7 +55,14 @@ func (g *graph) project(r request) {
 			if ids[e[0]] == 0 {
 				ids[e[0]] = 3
 			}
-			if why := g.Hints[i]; why != "" {
+			why := g.Hints[i]
+			if r.Action == "impact" && ids[e[1]] > 1 {
+				if why == "" {
+					why = "call"
+				}
+				why = "transitive " + why
+			}
+			if why != "" {
 				hints[len(keep)] = why
 			}
 			keep = append(keep, e)
@@ -99,11 +106,19 @@ func module(path string) string {
 }
 
 func (g *graph) matchesModule(from, to int, mod string) bool {
+	if relativeModule(mod) {
+		return g.relativeTarget(from, to, mod)
+	}
 	return g.modules[to] == mod || strings.HasSuffix(g.modules[to], "/"+mod) ||
 		filepath.Join(filepath.Dir(g.paths[from]), mod) == g.modules[to]
 }
 
 func (g *graph) link(r request) error {
+	if r.Action == "impact" {
+		if err := g.impactSites(); err != nil {
+			return err
+		}
+	}
 	pkg, interfaces, concrete := g.methodSets()
 	// Follow an unambiguous base across files, preferring local declarations.
 	parents := map[string]string{}
@@ -136,7 +151,7 @@ func (g *graph) link(r request) error {
 		// A class in an unrelated module must never rewrite a function call.
 		// Keep the original spelling for callers and restrict __init__ to
 		// the same module or the one named by an explicit import.
-		if from.lang == python && info.owner == "" && info.why != "member" {
+		if from.lang == python && info.owner == "" && info.why != "member" && info.why != "import" && info.why != "reference" {
 			candidates := constructors[c.name]
 			budget -= len(candidates)
 			if budget < 0 {
@@ -175,6 +190,12 @@ func (g *graph) link(r request) error {
 				return -1
 			}
 			if from.lang == verilogLang && strings.HasPrefix(info.why, "instance") != (n.Kind == "module_declaration") {
+				return -1
+			}
+			if (info.why == "reference" || info.why == "jsx" || n.Kind == "class") && (n.Owner != "" || info.module == "" && n.File != from.File) {
+				return -1
+			}
+			if info.why == "import" && n.Owner != "" {
 				return -1
 			}
 			if info.why == "constructor" && info.module == "" && n.File != from.File {
@@ -286,6 +307,9 @@ func (g *graph) link(r request) error {
 				return exceeded("edges", len(g.Edges)+1, g.edgeLimit()).at(g.paths[from.File], c.line)
 			}
 			why := info.why
+			if g.Nodes[id].Kind == "class" && why != "reference" && why != "import" {
+				why = "constructor"
+			}
 			if required != nil {
 				why = "interface"
 			} else if info.signature != "" && info.signature == g.Nodes[id].Signature && count == 1 {

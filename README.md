@@ -170,7 +170,7 @@ send `"Defines":{"CORE":true},"Values":{"CORE":"fast_core"}`.
 | `{"action":"explore","symbol":"Store.save"}` | Best matches with incoming and outgoing call paths. The CLI and Sourcebook add source excerpts. |
 | `{"action":"dependencies","path":"src/main.c"}` | Direct incoming and outgoing file links from imports, includes and resolved calls within the index |
 | `{"action":"flow","symbol":"value","path":"src/main.c"}` | Reads, writes, simple derived variables, arguments and returns with source lines |
-| `{"action":"impact","symbol":"save","depth":8}` | Direct and indirect callers, with cycle detection |
+| `{"action":"impact","symbol":"save","depth":8}` | Direct and indirect callers, imports and registry references, with cycle detection |
 | `{"action":"callees","symbol":"init","defines":["DEBUG","!TRACE"],"include_paths":["include"]}` | Candidates with explicit build choices |
 
 Simple C and Verilog preprocessor conditions use explicit `-D` and `-U`
@@ -205,6 +205,15 @@ definition has scope evidence. Matching arity narrows Java and C# overloads.
 C++ prefers overloads with compatible argument counts within the same
 scope. Defaults, variadic parameters and equal counts can leave ties.
 Python constructor lookup uses the calling file or an explicit import.
+For classes without an explicit `__init__`, the target is the class definition.
+Relative imports resolve from the importing package. JSX opening and
+self-closing tags link to same-file components and named imports. Fragments
+and built-in tags add no edges. Dynamic components can still be missed.
+
+`impact` labels indirect edges as transitive and includes named imports and
+module-level dictionary or object values that store a function by name.
+These are possible dependencies. A registry entry alone does not prove
+the function runs. Use `callers` to exclude these non-call references.
 For JavaScript and TypeScript, an unknown receiver can match a single
 method or function-valued property with an `uncertain` label.
 Receiver, constructor, callback and macro labels describe inferences. A

@@ -137,6 +137,13 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			}
 			env.learn(n, kind, lang, data)
 		}
+		if (!g.namesOnly || kind == "class_definition") && (lang == python || lang == javascript) && active < 0 && owner == "" {
+			u := &g.units[index]
+			u.appSite(n, kind, lang, data, env)
+			if len(u.App) > maxCalls {
+				return exceeded("application_sites", len(u.App), maxCalls)
+			}
+		}
 		switch kind {
 		case "variable_decl_assignment", "net_decl_assignment", "port_identifier":
 			if lang == verilogLang && !g.namesOnly {
@@ -299,6 +306,16 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			} else {
 				target = identifier(n.ChildByFieldName("function"), data)
 			}
+		case "jsx_opening_element", "jsx_self_closing_element":
+			if lang == javascript {
+				tag := n.ChildByFieldName("name")
+				if !tag.IsNull() && tag.Type() == "identifier" {
+					v := atom(tag, data)
+					if v != "" && v[0] >= 'A' && v[0] <= 'Z' {
+						target = v
+					}
+				}
+			}
 		case "invocation_expression", "function_call_expression", "call_expression":
 			if lang == fortran || lang == kotlinLang || lang == swiftLang {
 				target = identifier(syntaxChild(n, 0), data)
@@ -350,7 +367,11 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 		if !g.namesOnly && active >= 0 && target != "" {
 			target, info := env.resolve(n, lang, owner, target, data)
 			if lang == python || lang == javascript {
-				env.arguments(g, n, lang, target, data)
+				if kind == "jsx_self_closing_element" || kind == "jsx_opening_element" {
+					info.why = "jsx"
+				} else {
+					env.arguments(g, n, lang, target, data)
+				}
 			}
 			if lang == java || lang == cSharpLang || lang == native {
 				info.arity, info.signature = callShape(n.ChildByFieldName("arguments"), lang, false, env, data)
@@ -367,6 +388,9 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 	}
 	if err := visit(root, -1, "", 0, &scope{returns: g.units[index].Returns}); err != nil {
 		return err
+	}
+	if lang == python {
+		return g.implicitClasses(index)
 	}
 	if moduleIDs != nil {
 		return g.recoverVerilog(index, text, moduleIDs)

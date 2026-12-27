@@ -8,6 +8,7 @@ import (
 )
 
 type unit struct {
+	App              []appSite                    `json:",omitempty"`
 	VerilogDecls     []int                        `json:",omitempty"`
 	Package          string                       `json:",omitempty"`
 	Interfaces       map[string]map[string]string `json:",omitempty"`
@@ -59,7 +60,9 @@ func (u *unit) scan(ext, text string, r request) string {
 		}
 		if m := imported.FindStringSubmatch(line); m != nil {
 			v := m[1]
-			if ext == ".py" || ext == ".java" {
+			if ext == ".py" || ext == ".pyi" || ext == ".pyw" {
+				v = pythonModule(v)
+			} else if ext == ".java" {
 				v = strings.ReplaceAll(v, ".", "/")
 			}
 			u.Imports = append(u.Imports, v)
@@ -91,6 +94,14 @@ func (g *graph) dependency(index map[string][]int, from int, dep string, dirs []
 			}
 		}
 		return found
+	}
+	if relativeModule(dep) {
+		local := filepath.Join(filepath.Dir(g.paths[from]), dep)
+		if !match(local, false, true) {
+			match(filepath.Join(local, "__init__"), false, true)
+			match(filepath.Join(local, "index"), false, true)
+		}
+		return
 	}
 	if match(filepath.Join(filepath.Dir(g.paths[from]), dep), false, true) {
 		return

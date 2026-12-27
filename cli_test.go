@@ -149,3 +149,36 @@ func TestFlowPage(t *testing.T) {
 		}
 	}
 }
+
+func TestAppSnapshot(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	if err := os.Chmod(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, bounded := range []bool{true, false} {
+		for _, name := range []string{"serve", "serve", "other"} {
+			for path, source := range map[string]string{"a.py": "class Mount: pass", "b.py": "from .a import Mount\ndef " + name + "(): return Mount()"} {
+				if err := os.WriteFile(filepath.Join(root, path), []byte(source), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var reference string
+			for _, dir := range []string{"", cache} {
+				args := []string{"-root", root, "-cache", dir, "impact", "Mount"}
+				if bounded {
+					args = append([]string{"-bounded"}, args...)
+				}
+				var out bytes.Buffer
+				if err := cli(args, &out); err != nil {
+					t.Fatal(err)
+				}
+				if dir == "" {
+					reference = out.String()
+				}
+				if out.String() != reference || !strings.Contains(reference, name+" (line 2)") || !strings.Contains(reference, "[import]") {
+					t.Fatal(out.String(), reference)
+				}
+			}
+		}
+	}
+}
