@@ -13,13 +13,26 @@ import (
 
 // Unknown types cannot break ties. Prefer an exact argument list over an
 // arity-only candidate without rejecting conversions we cannot model.
-func javaTypes(list ts.Node, params bool, env *scope, data []byte) string {
-	if list.NamedChildCount() > 32 {
-		return ""
+func callShape(list ts.Node, lang family, params bool, env *scope, data []byte) (int, string) {
+	if list.IsNull() {
+		return 0, ""
 	}
+	// C# attaches the type of a trailing params array directly to
+	// the list. Fixed parameters each own their type in a child node.
+	if params && lang == cSharpLang && !list.ChildByFieldName("type").IsNull() {
+		return 0, ""
+	}
+	// Encode an empty list as 1. Zero means an unknown or variable arity.
+	arity := 1
 	var kinds []string
-	for i := uint32(0); i < list.NamedChildCount(); i++ {
-		n := list.NamedChild(i)
+	for i, n := range syntaxChildren(list) {
+		if params && n.Type() == "spread_parameter" {
+			return 0, ""
+		}
+		arity++
+		if lang != java || i >= 32 {
+			continue
+		}
 		var typ string
 		if params {
 			typ = atom(n.ChildByFieldName("type"), data)
@@ -47,12 +60,14 @@ func javaTypes(list ts.Node, params bool, env *scope, data []byte) string {
 				typ = atom(n.ChildByFieldName("type"), data)
 			}
 		}
-		if typ == "" {
-			return ""
+		if typ != "" {
+			kinds = append(kinds, strings.TrimPrefix(typ, "java.lang."))
 		}
-		kinds = append(kinds, strings.TrimPrefix(typ, "java.lang."))
 	}
-	return strings.Join(kinds, ",")
+	if len(kinds) != arity-1 {
+		return arity, ""
+	}
+	return arity, strings.Join(kinds, ",")
 }
 
 // Compare Go method shapes without loading packages or executing build tools.

@@ -107,7 +107,7 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 			name = identifier(field("declarator"), data)
 		}
 		if name == "" && lang == python {
-			name = identifier(n.NamedChild(0), data)
+			name = identifier(syntaxChild(n, 0), data)
 		}
 		if name == "" && lang == java {
 			d := field("declarator")
@@ -164,7 +164,7 @@ func (s *scope) resolve(n ts.Node, lang family, owner, target string, data []byt
 	fn := n.ChildByFieldName("function")
 	recv := n.ChildByFieldName("object")
 	if lang == swiftLang && n.Type() == "call_expression" {
-		if callee := n.NamedChild(0); !callee.IsNull() && callee.Type() == "navigation_expression" {
+		if callee := syntaxChild(n, 0); !callee.IsNull() && callee.Type() == "navigation_expression" {
 			recv = callee.ChildByFieldName("target")
 		}
 	}
@@ -218,8 +218,11 @@ func (s *scope) parameters(n ts.Node, lang family, name string, data []byte) {
 	if args.IsNull() {
 		return
 	}
-	for i := uint32(0); i < min(args.NamedChildCount(), 32); i++ {
-		key := identifier(args.NamedChild(i), data)
+	for i, arg := range syntaxChildren(args) {
+		if i == 32 {
+			break
+		}
+		key := identifier(arg, data)
 		if key != "" && key != "self" && key != "cls" {
 			s.set(key, binding{name: cbSlot(lang, name, i)})
 		}
@@ -230,8 +233,10 @@ func (s *scope) arguments(g *graph, n ts.Node, lang family, target string, data 
 	if args.IsNull() {
 		return
 	}
-	for i := uint32(0); i < min(args.NamedChildCount(), 32); i++ {
-		arg := args.NamedChild(i)
+	for i, arg := range syntaxChildren(args) {
+		if i == 32 {
+			break
+		}
 		if arg.Type() != "identifier" {
 			continue
 		}

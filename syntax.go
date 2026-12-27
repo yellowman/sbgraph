@@ -12,8 +12,36 @@ import (
 	js "github.com/tree-sitter/tree-sitter-javascript/bindings/go"
 	pyGrammar "github.com/tree-sitter/tree-sitter-python/bindings/go"
 	rbGrammar "github.com/tree-sitter/tree-sitter-ruby/bindings/go"
+	"iter"
 	"strings"
 )
+
+// Tree-sitter includes comments among named children. They are extras,
+// so they occupy neither a grammar position nor a callback slot.
+func syntaxChildren(n ts.Node) iter.Seq2[uint32, ts.Node] {
+	return func(yield func(uint32, ts.Node) bool) {
+		var pos uint32
+		for i, count := uint32(0), n.NamedChildCount(); i < count; i++ {
+			child := n.NamedChild(i)
+			if child.IsExtra() {
+				continue
+			}
+			if !yield(pos, child) {
+				return
+			}
+			pos++
+		}
+	}
+}
+
+func syntaxChild(n ts.Node, pos uint32) ts.Node {
+	for i, child := range syntaxChildren(n) {
+		if i == pos {
+			return child
+		}
+	}
+	return ts.Node{}
+}
 
 // Unwrap C++ declarators and JS member expressions without treating function
 // arguments or arbitrary expressions as names.
@@ -30,7 +58,7 @@ func identifier(n ts.Node, data []byte) string {
 		case "navigation_expression", "navigation_suffix":
 			n = n.ChildByFieldName("suffix")
 		case "user_type":
-			n = n.NamedChild(0)
+			n = syntaxChild(n, 0)
 		case "selected_component":
 			n = n.ChildByFieldName("selector_name")
 		case "attribute":
@@ -42,7 +70,7 @@ func identifier(n ts.Node, data []byte) string {
 		case "function_declarator", "pointer_declarator", "init_declarator":
 			n = n.ChildByFieldName("declarator")
 		case "reference_declarator", "parenthesized_expression":
-			n = n.NamedChild(0)
+			n = syntaxChild(n, 0)
 		default:
 			return ""
 		}
@@ -134,21 +162,23 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			}
 		case "tf_call":
 			if lang == verilogLang {
-				target = identifier(n.NamedChild(0), data)
+				target = identifier(syntaxChild(n, 0), data)
 			}
 		case "subprogram_definition":
 			if lang == vhdlLang {
-				if spec := n.NamedChild(0); !spec.IsNull() {
-					name = identifier(spec.NamedChild(0), data)
+				if spec := syntaxChild(n, 0); !spec.IsNull() {
+					name = identifier(syntaxChild(spec, 0), data)
 				}
 			}
 		case "name":
-			if lang == vhdlLang && n.NamedChildCount() > 1 && n.NamedChild(1).Type() == "parenthesis_group" {
-				target = identifier(n.NamedChild(0), data)
+			if lang == vhdlLang {
+				if suffix := syntaxChild(n, 1); !suffix.IsNull() && suffix.Type() == "parenthesis_group" {
+					target = identifier(syntaxChild(n, 0), data)
+				}
 			}
 		case "module_declaration":
 			if lang == verilogLang {
-				if header := n.NamedChild(0); !header.IsNull() {
+				if header := syntaxChild(n, 0); !header.IsNull() {
 					for i := uint32(0); i < header.NamedChildCount(); i++ {
 						if c := header.NamedChild(i); c.Type() == "simple_identifier" {
 							name = identifier(c, data)
@@ -162,7 +192,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			// pick interface_instantiation for a parameterized module or an
 			// indexed port. Resolve the type against module definitions.
 			if lang == verilogLang && active >= 0 && !g.namesOnly {
-				id := atom(n.NamedChild(0), data)
+				id := atom(syntaxChild(n, 0), data)
 				// A procedural task call can parse as a checker with a
 				// missing instance name. Modules cannot occur here.
 				if kind == "checker_instantiation" && n.Parent().Type() == "statement_item" {
@@ -183,10 +213,10 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 				}
 			}
 		case "relation", "invocation":
-			target = identifier(n.NamedChild(0), data)
+			target = identifier(syntaxChild(n, 0), data)
 		case "function_item", "method", "singleton_method", "subroutine_declaration_statement", "method_declaration", "constructor_declaration", "method_definition", "function_declaration", "generator_function_declaration":
 			if lang == kotlinLang {
-				name = identifier(n.NamedChild(0), data)
+				name = identifier(syntaxChild(n, 0), data)
 			} else if lang == luaLang || lang == ruby || !n.ChildByFieldName("body").IsNull() {
 				name = identifier(n.ChildByFieldName("name"), data)
 			}
@@ -206,7 +236,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			}
 		case "subprogram_body", "subroutine", "function", "program":
 			if lang == ada || lang == fortran {
-				if first := n.NamedChild(0); !first.IsNull() {
+				if first := syntaxChild(n, 0); !first.IsNull() {
 					name = identifier(first.ChildByFieldName("name"), data)
 				}
 			}
@@ -228,7 +258,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			}
 		case "invocation_expression", "function_call_expression", "call_expression":
 			if lang == fortran || lang == kotlinLang || lang == swiftLang {
-				target = identifier(n.NamedChild(0), data)
+				target = identifier(syntaxChild(n, 0), data)
 				break
 			}
 			target = identifier(n.ChildByFieldName("function"), data)
@@ -255,12 +285,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 				g.Nodes[active].Kind = kind
 			}
 			if lang == java || lang == cSharpLang {
-				if params := n.ChildByFieldName("parameters"); !params.IsNull() && !strings.Contains(params.Content(data), "...") {
-					if lang == java {
-						g.Nodes[active].Signature = javaTypes(params, true, env, data)
-					}
-					g.Nodes[active].arity = int(params.NamedChildCount()) + 1
-				}
+				g.Nodes[active].arity, g.Nodes[active].Signature = callShape(n.ChildByFieldName("parameters"), lang, true, env, data)
 			}
 		}
 		if !g.namesOnly && target != "" && active < 0 && (lang == javascript || lang == python || lang == bashLang || lang == phpLang || lang == luaLang || lang == sqlLang) {
@@ -279,12 +304,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 				env.arguments(g, n, lang, target, data)
 			}
 			if lang == java || lang == cSharpLang {
-				if args := n.ChildByFieldName("arguments"); !args.IsNull() {
-					if lang == java {
-						info.signature = javaTypes(args, false, env, data)
-					}
-					info.arity = int(args.NamedChildCount()) + 1
-				}
+				info.arity, info.signature = callShape(n.ChildByFieldName("arguments"), lang, false, env, data)
 			}
 			g.annotated(active, int(n.StartPoint().Row)+1, target, info)
 		}
