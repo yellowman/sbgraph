@@ -144,6 +144,14 @@ and skips common comments. It follows simple address assignments and copied
 pointers. Conditional overwrites can leave a possible dependency. This is
 a local estimate. Branch merges, heap objects, shadowed variables, macros,
 language-specific literals and writes through calls can still be inaccurate.
+
+For a local Verilog signal use `flow name`. It recognizes simple reg, wire
+and logic declarations and assignments including indexed nonblocking writes.
+Flow allows 65,536 tokens per Verilog statement for large port lists and
+4,096 for other languages. Sites refer to the start of the statement.
+It does not expand macros or simulate values across clock edges.
+`query` and `search` look up indexed definitions, which exclude local signals.
+
 SQL and HDL edges can represent structural references. In Verilog, an
 instance edge connects the enclosing module to a candidate module definition.
 Generate loops produce one edge per source site. Both sides of a conditional

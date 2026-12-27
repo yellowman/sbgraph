@@ -12,6 +12,27 @@ type flowSite struct {
 	Scope, Name, Kind string
 }
 
+// Walk back past bit, part and array selects, including nested indexes.
+func verilogSelectBase(lhs []string) string {
+	depth := 0
+	for i := len(lhs) - 1; i >= 0; i-- {
+		switch lhs[i] {
+		case "]":
+			depth++
+		case "[":
+			depth--
+		default:
+			if depth == 0 {
+				if i > 0 && lhs[i-1] == "." {
+					return ""
+				}
+				return lhs[i]
+			}
+		}
+	}
+	return ""
+}
+
 // Track simple assignments in source order, separately for each function.
 // A redefinition kills the previous dependency. A call argument is a use,
 // never proof of a write through the argument.
@@ -33,6 +54,13 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 	}
 	var states []*state
 	ext := strings.ToLower(filepath.Ext(g.paths[file]))
+	verilog := extensions[ext] == verilogLang
+	statementLimit := 4096
+	if verilog {
+		// A module header or an instance with thousands of named ports
+		// is a single statement. The slice grows only as needed.
+		statementLimit = 64 << 10
+	}
 	hash := slices.Contains([]string{".py", ".pyi", ".pyw", ".rb", ".pl", ".pm", ".sh", ".bash"}, ext)
 	cLike := slices.Contains([]string{".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".metal", ".cu", ".cuh", ".java", ".cs"}, ext)
 	var nesting, braces int
@@ -88,6 +116,11 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 		if at >= 2 && (statement[at-2] == "." || statement[at-2] == ">" || left == "]") {
 			left = ""
 		}
+		if verilog && at > 0 && statement[at-1] == "]" {
+			left = verilogSelectBase(statement[:at])
+			// Updating part of a signal need not replace the other bits.
+			branch = true
+		}
 		rhs := statement[at+1:]
 		if left != "" && !indirect && !branch {
 			delete(st.aliases, left)
@@ -112,6 +145,9 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 				break
 			}
 		}
+		if verilog && at > 0 && left != symbol && slices.Contains(statement[:at], symbol) {
+			emit(symbol, "read")
+		}
 		if left == symbol {
 			emit(left, "write")
 		} else if left != "" && hit != "" && len(vars) < 128 {
@@ -124,9 +160,11 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 			emit(left, kind)
 		} else if hit != "" {
 			kind := "read"
-			if slices.Contains(statement, "return") {
+			if verilog && at < 0 && statement[len(statement)-1] == hit && slices.Contains([]string{"reg", "wire", "logic"}, statement[0]) {
+				kind = "declaration"
+			} else if slices.Contains(statement, "return") {
 				kind = "return"
-			} else if slices.Contains(statement, "(") {
+			} else if slices.Contains(statement, "(") && !(verilog && statement[0] == "if") {
 				kind = "parameter or argument"
 			}
 			if vars[hit] == "maybe" {
@@ -145,6 +183,11 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 	var s scanner.Scanner
 	s.Init(strings.NewReader(text))
 	s.Error = func(*scanner.Scanner, string) {}
+	if verilog {
+		// Backticks introduce directives and macros, and apostrophes
+		// occur in literals and casts. Neither starts a quoted string.
+		s.Mode &^= scanner.ScanRawStrings | scanner.ScanChars
+	}
 	skip := 0
 	for tok := s.Scan(); tok != scanner.EOF; tok = s.Scan() {
 		if s.Line <= skip {
@@ -196,11 +239,16 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 			nesting = max(0, nesting-1)
 		}
 		if tok != ';' && tok != '{' && tok != '}' && len(stack) > 0 {
+			// Treat a nonblocking assignment like '='. Keep '<=' as a
+			// comparison in conditions, indexes, arguments and returns.
+			if verilog && tok == '<' && s.Peek() == '=' && nesting == 0 && !slices.Contains(statement, "return") {
+				continue
+			}
 			if len(statement) == 0 {
 				line = s.Line
 				indent = s.Column
 			}
-			if len(statement) >= 4096 {
+			if len(statement) >= statementLimit {
 				return tooLarge
 			}
 			statement = append(statement, s.TokenText())

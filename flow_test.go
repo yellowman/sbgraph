@@ -3,9 +3,72 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestVerilogFlow(t *testing.T) {
+	const source = "module pipe(input clk, input [2:0] idx, output reg valid);\n" +
+		"`ifdef ENABLE\n" +
+		"  reg [7:0] data;\n" +
+		"  always @(posedge clk) begin\n" +
+		"    data <= 8'h00;\n" +
+		"    data[idx] <= 1'b1;\n" +
+		"    if (data <= 8'h7f)\n" +
+		"      valid <= data[0];\n" +
+		"    $display(\"data <= 0;\"); // data <= 1;\n" +
+		"  end\n" +
+		"`endif\nendmodule"
+	for _, path := range []string{"pipe.v", "pipe.sv"} {
+		var in, out bytes.Buffer
+		json.NewEncoder(&in).Encode(map[string]string{"Action": "flow", "Path": path, "Symbol": "data", "Text": source})
+		if err := run(&in, &out); err != nil {
+			t.Fatal(err)
+		}
+		var g graph
+		if err := json.Unmarshal(out.Bytes(), &g); err != nil {
+			t.Fatal(err)
+		}
+		want := []flowSite{
+			{0, 3, "pipe", "data", "declaration"},
+			{0, 5, "pipe", "data", "write"},
+			{0, 6, "pipe", "data", "write"},
+			{0, 7, "pipe", "data", "read"},
+			{0, 8, "pipe", "valid", "depends on data"},
+		}
+		if !slices.Equal(g.Flow, want) {
+			t.Errorf("%s: got %+v, want %+v", path, g.Flow, want)
+		}
+	}
+}
+
+func TestVerilogWidePortLists(t *testing.T) {
+	const ports = 1024
+	var src strings.Builder
+	src.WriteString("module sink(\n")
+	for i := range ports {
+		fmt.Fprintf(&src, "input wire [31:0] p%d,\n", i)
+	}
+	src.WriteString("input wire probe);\nendmodule\nmodule host(input probe);\nsink u(\n")
+	for i := range ports {
+		fmt.Fprintf(&src, ".p%d(32'd0),\n", i)
+	}
+	src.WriteString(".probe(probe));\nendmodule\n")
+	var g graph
+	f := file{"wide.sv", src.String()}
+	if err := g.parse(f, request{}); err != nil {
+		t.Fatal(err)
+	}
+	g.paths = []string{f.Path}
+	if err := g.trace(0, f.Text, "probe", g.Nodes); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Flow) != 3 || g.Flow[0].Scope != "sink" || g.Flow[1].Scope != "host" || g.Flow[2].Scope != "host" {
+		t.Fatalf("wrong port sites: %+v", g.Flow)
+	}
+}
 
 func TestFlowBoundaries(t *testing.T) {
 	cases := []struct{ path, source, want, avoid string }{
