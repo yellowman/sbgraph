@@ -253,7 +253,22 @@ Use `-bounded` as the first option for the sandbox profile also used by
 `--stream` (2,048 files, 32 MB, 80,000 definitions, 400,000 calls,
 250,000 edges, 4 MiB of JSON and 75 seconds). Queries and outlines skip edge
 construction. A malformed Go file is named and skipped when usable files
-remain. Narrow the root if a limit is reached.
+remain. Narrow the root if a project-wide limit is reached.
+
+Limit errors on stderr identify the guard, the first observed count and the
+configured limit. File and line information appear when available. For example,
+
+```text
+sbgraph: graph limit exceeded [syntax_depth]: observed 257, limit 256 at "design.sv":3
+```
+
+This means the tree walk stopped at depth 257. The full depth is unknown.
+Both profiles enforce this per-file guard. If the expression belongs to an
+inactive branch, pass the build's explicit flags (for example, `-U CHECKS`).
+Unspecified conditions leave both branches visible. `-limit` affects ranked
+results only. Other identifiers distinguish `file_bytes` from aggregate
+`source_bytes`, `file_definitions` from `definitions`, and `link_comparisons`
+from `edges`. A timeout reports `[deadline]` and exits with status 124.
 
 The `--stream` mode reads path labels from stdin without opening them.
 On OpenBSD it pledges stdio. A Linux caller supplies its own sandbox.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/json"
+	"errors"
 	"io"
 )
 
@@ -61,13 +62,22 @@ func (g *graph) freeze(p *packer) []byte {
 func (g *graph) restore(raw []byte) error {
 	var f facts
 	if len(raw) > cacheLimit {
-		return tooLarge
+		return exceeded("compressed_cache_bytes", len(raw), cacheLimit)
 	}
 	reader := flate.NewReader(bytes.NewReader(raw))
 	defer reader.Close()
 	data, err := io.ReadAll(io.LimitReader(reader, maxFactBytes+1))
-	if err != nil || len(data) > maxFactBytes || json.Unmarshal(data, &f) != nil || len(f.Nodes) != len(f.Tags) || len(f.Nodes) > maxSymbols || len(f.Calls) > maxCalls {
-		return tooLarge
+	if len(data) > maxFactBytes {
+		return exceeded("decoded_cache_bytes", len(data), maxFactBytes)
+	}
+	if err != nil || json.Unmarshal(data, &f) != nil || len(f.Nodes) != len(f.Tags) {
+		return errors.New("invalid cached graph facts")
+	}
+	if len(f.Nodes) > maxSymbols {
+		return exceeded("cached_definitions", len(f.Nodes), maxSymbols)
+	}
+	if len(f.Calls) > maxCalls {
+		return exceeded("cached_calls", len(f.Calls), maxCalls)
 	}
 	g.units = []unit{f.Unit}
 	g.Nodes = f.Nodes
@@ -75,7 +85,7 @@ func (g *graph) restore(raw []byte) error {
 	g.Unresolved = f.Unresolved
 	for i, t := range f.Tags {
 		if g.Nodes[i].Line < 1 || g.Nodes[i].End < g.Nodes[i].Line {
-			return tooLarge
+			return errors.New("invalid cached definition range")
 		}
 		g.Nodes[i].begin, g.Nodes[i].stop = t[3], t[4]
 		g.Nodes[i].lang = family(t[0])
@@ -84,7 +94,7 @@ func (g *graph) restore(raw []byte) error {
 	}
 	for _, c := range f.Calls {
 		if c.From < 0 || c.From >= len(g.Nodes) {
-			return tooLarge
+			return errors.New("invalid cached call source")
 		}
 		g.annotated(c.From, c.Line, c.Name, ref{c.Signature, c.Owner, c.Module, c.Why, c.Arity})
 	}
@@ -94,8 +104,11 @@ func (g *graph) restore(raw []byte) error {
 const cacheLimit = 384 << 10
 
 func (g *graph) merge(part *graph, i int) error {
-	if len(g.Nodes)+len(part.Nodes) > g.symbolLimit() || len(g.calls)+len(part.calls) > g.callLimit() {
-		return tooLarge
+	if n := len(g.Nodes) + len(part.Nodes); n > g.symbolLimit() {
+		return exceeded("definitions", n, g.symbolLimit()).at(g.paths[i], 0)
+	}
+	if len(g.calls)+len(part.calls) > g.callLimit() {
+		return exceeded("calls", len(g.calls)+len(part.calls), g.callLimit()).at(g.paths[i], 0)
 	}
 	offset := len(g.Nodes)
 	for _, n := range part.Nodes {

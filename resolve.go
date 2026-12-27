@@ -142,7 +142,7 @@ func (g *graph) link(r request) error {
 		ids := byName[key(from.lang, c.name)]
 		budget -= len(ids)
 		if budget < 0 {
-			return tooLarge
+			return exceeded("link_comparisons", g.edgeLimit()*8-budget, g.edgeLimit()*8).at(g.paths[from.File], c.line)
 		}
 		var required map[string]string
 		if from.lang == golang && info.owner != "" {
@@ -238,7 +238,7 @@ func (g *graph) link(r request) error {
 				continue
 			}
 			if len(g.Edges) >= g.edgeLimit() {
-				return tooLarge
+				return exceeded("edges", len(g.Edges)+1, g.edgeLimit()).at(g.paths[from.File], c.line)
 			}
 			why := info.why
 			if required != nil {
@@ -312,7 +312,7 @@ func (g *graph) expandBindings() error {
 		}
 		for _, target := range targets {
 			if len(g.calls) >= g.callLimit() {
-				return tooLarge
+				return exceeded("expanded_calls", len(g.calls)+1, g.callLimit()).at(g.paths[g.Nodes[c.from].File], c.line)
 			}
 			g.annotated(c.from, c.line, target, ref{why: "pointer"})
 		}

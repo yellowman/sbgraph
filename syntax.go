@@ -123,7 +123,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 	var visit func(ts.Node, int, string, int, *scope) error
 	visit = func(n ts.Node, active int, owner string, depth int, env *scope) error {
 		if depth > 256 {
-			return tooLarge
+			return exceeded("syntax_depth", depth, 256).at("", int(n.StartPoint().Row)+1)
 		}
 		var name, target string
 		local := false
@@ -146,7 +146,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 				if !id.IsNull() && id.Type() == "simple_identifier" && !id.IsMissing() {
 					u := &g.units[index]
 					if len(u.VerilogDecls) >= maxCalls {
-						return tooLarge
+						return exceeded("verilog_declarations", len(u.VerilogDecls)+1, maxCalls).at("", int(n.StartPoint().Row)+1)
 					}
 					u.VerilogDecls = append(u.VerilogDecls, int(id.StartByte()))
 				}
@@ -305,7 +305,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 		}
 		if name != "" {
 			if len(g.Nodes) >= maxSymbols {
-				return tooLarge
+				return exceeded("file_definitions", len(g.Nodes)+1, maxSymbols).at("", int(n.StartPoint().Row)+1)
 			}
 			active = len(g.Nodes)
 			if !g.namesOnly {
@@ -325,7 +325,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 		if !g.namesOnly && target != "" && active < 0 && (lang == javascript || lang == python || lang == bashLang || lang == phpLang || lang == luaLang || lang == sqlLang) {
 			if moduleID < 0 {
 				if len(g.Nodes) >= maxSymbols {
-					return tooLarge
+					return exceeded("file_definitions", len(g.Nodes)+1, maxSymbols).at("", int(n.StartPoint().Row)+1)
 				}
 				moduleID = len(g.Nodes)
 				g.Nodes = append(g.Nodes, node{File: index, Name: "<module>", lang: lang, Line: 1, End: int(tree.RootNode().EndPoint().Row) + 1})

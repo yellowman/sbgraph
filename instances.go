@@ -75,7 +75,7 @@ func (g *graph) instanceNames(n ts.Node, data []byte, owner node, typ string) er
 			col--
 		}
 		if len(u.Instances) >= maxCalls {
-			return tooLarge
+			return exceeded("file_instances", len(u.Instances)+1, maxCalls).at("", int(n.StartPoint().Row)+1)
 		}
 		u.Instances = append(u.Instances, instanceFact{Owner: owner.Name, OwnerLine: owner.Line,
 			Type: typ, Name: name, Scope: scope, Line: int(n.StartPoint().Row) + 1,
@@ -108,7 +108,7 @@ func (g *graph) instances(m macroIndex, symbol string) error {
 				continue
 			}
 			if len(g.Instances) >= g.edgeLimit() {
-				return tooLarge
+				return exceeded("instances", len(g.Instances)+1, g.edgeLimit()).at(g.paths[i], s.NameLine)
 			}
 			g.Instances = append(g.Instances, s)
 		}

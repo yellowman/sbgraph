@@ -234,7 +234,7 @@ func (g *graph) readC(index int, text string) error {
 				body = -1
 				if name != "" && !assigned && parens == 0 {
 					if len(g.Nodes) >= maxSymbols {
-						return tooLarge
+						return exceeded("file_definitions", len(g.Nodes)+1, maxSymbols).at("", start)
 					}
 					clear(aliases)
 					args = args[:0]
@@ -257,7 +257,7 @@ func (g *graph) readC(index int, text string) error {
 				}
 				if tok == '(' {
 					if len(args) > 256 {
-						return tooLarge
+						return exceeded("call_depth", len(args), 256).at("", s.Line)
 					}
 					callee := ""
 					if line > 0 {
@@ -344,7 +344,7 @@ func (g *graph) readGo(index int, text string) error {
 			continue
 		}
 		if len(g.Nodes) >= maxSymbols {
-			return tooLarge
+			return exceeded("file_definitions", len(g.Nodes)+1, maxSymbols).at("", fs.PositionFor(fn.Pos(), false).Line)
 		}
 		id := len(g.Nodes)
 		g.Nodes = append(g.Nodes, node{File: index, begin: fs.PositionFor(fn.Pos(), false).Offset, stop: fs.PositionFor(fn.End(), false).Offset, Line: fs.PositionFor(fn.Pos(), false).Line, End: fs.PositionFor(fn.End(), false).Line, Name: fn.Name.Name, lang: golang})
@@ -471,7 +471,7 @@ func (g *graph) parse(f file, req request) error {
 		}
 	}
 	if err != nil {
-		return err
+		return sourceError(f.Path, err)
 	}
 	// A static header definition can be compiled into any including unit.
 	// Keep it as a by-name candidate unless a file-local definition wins.
@@ -498,7 +498,9 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 			WantFacts bool
 			request
 		}
-		if err := d.Decode(&packet); err == io.EOF {
+		if err := d.Decode(&packet); input.N == 0 && err != nil {
+			return exceeded("stream_bytes", maxBytes*7, maxBytes*7)
+		} else if err == io.EOF {
 			break
 		} else if err != nil {
 			return err
@@ -518,8 +520,11 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		g.paths = append(g.paths, f.Path)
 		g.modules = append(g.modules, module(f.Path))
 		size += len(f.Text)
-		if i >= maxFiles || size > maxBytes {
-			return tooLarge
+		if i >= maxFiles {
+			return exceeded("source_files", i+1, maxFiles).at(f.Path, 0)
+		}
+		if size > maxBytes {
+			return exceeded("source_bytes", size, maxBytes).at(f.Path, 0)
 		}
 		if req.Action == "macros" {
 			if f.Text == "" && len(packet.Facts) > 0 {
@@ -547,10 +552,10 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 			// Cached facts are linked against the current file set below.
 		} else if len(packet.Facts) > 0 {
 			if err := part.restore(packet.Facts); err != nil {
-				return err
+				return sourceError(f.Path, err)
 			}
 		} else if err := part.parse(f, req); err != nil {
-			if strings.ToLower(filepath.Ext(f.Path)) == ".go" && err != tooLarge {
+			if strings.ToLower(filepath.Ext(f.Path)) == ".go" && !errors.Is(err, tooLarge) {
 				g.Skipped = append(g.Skipped, i)
 				g.units = append(g.units, unit{})
 				continue
@@ -600,7 +605,7 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		return errors.New("no parseable source")
 	}
 	if input.N == 0 {
-		return tooLarge
+		return exceeded("stream_bytes", maxBytes*7, maxBytes*7)
 	}
 	if err := g.finish(req); err != nil {
 		return err
@@ -618,7 +623,7 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		}
 	}
 	if len(b) > 4<<20 {
-		return tooLarge
+		return exceeded("output_json_bytes", len(b), 4<<20)
 	}
 	_, err = w.Write(b)
 	return err
@@ -632,7 +637,7 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--stream" || os.Args[1] == "-bounded") {
 		timeout = 75 * time.Second
 	}
-	timer := time.AfterFunc(timeout, func() { os.Exit(124) })
+	timer := time.AfterFunc(timeout, func() { fmt.Fprintf(os.Stderr, "sbgraph: timeout [deadline]: limit %s\n", timeout); os.Exit(124) })
 	defer timer.Stop()
 	var err error
 	if len(os.Args) == 2 && os.Args[1] == "--stream" {

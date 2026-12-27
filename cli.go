@@ -17,7 +17,7 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.3.2"
+const version = "1.3.3"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY
@@ -176,7 +176,7 @@ func cli(args []string, out io.Writer) error {
 	if req.Action == "explore" {
 		for i, m := range g.Matches {
 			n := m.Definition
-			data, err := readSource(dir, paths[n.File], maxBytes)
+			data, err := readSource(dir, paths[n.File], maxBytes, 0)
 			if err != nil {
 				return err
 			}
@@ -233,7 +233,7 @@ func sources(root *os.Root, capFiles int) ([]string, error) {
 		}
 		visited += len(entries)
 		if visited > 50000 {
-			return nil, tooLarge
+			return nil, exceeded("directory_entries", visited, 50000).at(path, 0)
 		}
 		for _, e := range entries {
 			if e.Type()&os.ModeSymlink != 0 {
@@ -249,7 +249,7 @@ func sources(root *os.Root, capFiles int) ([]string, error) {
 			} else if e.Type().IsRegular() && supported(name) {
 				paths = append(paths, name)
 				if len(paths) > capFiles {
-					return nil, tooLarge
+					return nil, exceeded("source_files", len(paths), capFiles).at(name, 0)
 				}
 			}
 		}
@@ -257,7 +257,14 @@ func sources(root *os.Root, capFiles int) ([]string, error) {
 	slices.Sort(paths)
 	return paths, nil
 }
-func readSource(root *os.Root, path string, limit int) ([]byte, error) {
+func readSource(root *os.Root, path string, remaining, total int) ([]byte, error) {
+	limit := min(remaining, maxBytes)
+	over := func(size int64) error {
+		if size > maxBytes {
+			return (&limitError{ID: "file_bytes", Observed: size, Limit: maxBytes}).at(path, 0)
+		}
+		return exceeded("source_bytes", total-remaining+int(size), total).at(path, 0)
+	}
 	f, err := root.Open(path)
 	if err != nil {
 		return nil, err
@@ -267,12 +274,15 @@ func readSource(root *os.Root, path string, limit int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > int64(limit) {
-		return nil, tooLarge
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular source file: %q", path)
+	}
+	if info.Size() > int64(limit) {
+		return nil, over(info.Size())
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if len(data) > limit {
-		return nil, tooLarge
+		return nil, over(int64(len(data)))
 	}
 	return data, err
 }
@@ -280,7 +290,7 @@ func feed(root *os.Root, paths []string, req request, w io.Writer) error {
 	enc := json.NewEncoder(w)
 	remaining := maxBytes
 	for _, path := range paths {
-		data, err := readSource(root, path, remaining)
+		data, err := readSource(root, path, remaining, maxBytes)
 		if err != nil {
 			return err
 		}
@@ -417,7 +427,7 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 			found = true
 			if r.Action == "query" {
 				if previous != n.File {
-					data, err := readSource(root, paths[n.File], maxBytes)
+					data, err := readSource(root, paths[n.File], maxBytes, 0)
 					if err != nil {
 						return err
 					}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +19,7 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 	query := strings.ReplaceAll(strings.TrimSpace(r.Symbol), "::", ".")
 	tokens := strings.Fields(words(query))
 	for i, path := range paths {
-		data, err := readSource(root, path, min(remaining, maxBytes))
+		data, err := readSource(root, path, remaining, 1<<30)
 		if err != nil {
 			return g, err
 		}
@@ -48,7 +49,7 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 		}
 		part := graph{namesOnly: true}
 		if err := part.parse(file{path, string(data)}, r); err != nil {
-			if strings.EqualFold(filepath.Ext(path), ".go") && err != tooLarge {
+			if strings.EqualFold(filepath.Ext(path), ".go") && !errors.Is(err, tooLarge) {
 				g.Skipped = append(g.Skipped, i)
 				continue
 			}
@@ -75,7 +76,7 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 				continue
 			}
 			if len(g.Nodes) >= maxSymbols {
-				return g, tooLarge
+				return g, exceeded("matching_definitions", len(g.Nodes)+1, maxSymbols).at(path, n.Line)
 			}
 			n.File = i
 			n.Name = strings.Clone(n.Name)
@@ -119,7 +120,7 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 	remaining := 1 << 30
 	var pack packer
 	for i, path := range paths {
-		data, err := readSource(root, path, min(remaining, maxBytes))
+		data, err := readSource(root, path, remaining, 1<<30)
 		if err != nil {
 			return g, err
 		}
@@ -146,7 +147,7 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 		}
 		if len(part.units) == 0 {
 			if err = part.parse(f, r); err != nil {
-				if strings.EqualFold(filepath.Ext(path), ".go") && err != tooLarge {
+				if strings.EqualFold(filepath.Ext(path), ".go") && !errors.Is(err, tooLarge) {
 					g.Skipped = append(g.Skipped, i)
 					g.units = append(g.units, unit{})
 					continue
@@ -189,7 +190,7 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 		}
 	}
 	if len(g.Skipped) == len(paths) {
-		return g, tooLarge
+		return g, errors.New("no parseable source")
 	}
 	err := g.finish(r)
 	return g, err

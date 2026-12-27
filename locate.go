@@ -73,7 +73,7 @@ func (g *graph) endpointSignals(i int, f file, r request, source *graph) error {
 				continue
 			}
 			if len(g.Flow) >= g.edgeLimit() {
-				return tooLarge
+				return exceeded("signal_candidates", len(g.Flow)+1, g.edgeLimit()).at(f.Path, s.Line)
 			}
 			g.Flow = append(g.Flow, s)
 		}
@@ -106,7 +106,7 @@ func (g *graph) locate(m macroIndex) error {
 		for _, j := range byName[name] {
 			budget--
 			if budget < 0 {
-				return tooLarge
+				return exceeded("hierarchy_comparisons", g.edgeLimit()*4-budget, g.edgeLimit()*4).at(g.paths[g.Instances[j].File], g.Instances[j].NameLine)
 			}
 			s := g.Instances[j]
 			from := i

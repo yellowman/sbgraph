@@ -110,7 +110,7 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 				skipDirective(&s)
 			case "ifdef", "ifndef":
 				if len(branches) >= 256 {
-					return tooLarge
+					return exceeded("directive_depth", len(branches)+1, 256).at("", s.Line)
 				}
 				branches = append(branches, position{depth, slices.Clone(blocks), scope})
 				s.Scan()
@@ -176,7 +176,7 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 				id, ok := moduleIDs[nameOffset]
 				if !ok {
 					if len(g.Nodes) >= maxSymbols {
-						return tooLarge
+						return exceeded("file_definitions", len(g.Nodes)+1, maxSymbols).at("", s.Line)
 					}
 					mod.stop, mod.End = s.Offset+len(word), s.Line
 					id = len(g.Nodes)
@@ -205,7 +205,7 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 					} else if !parsed {
 						instance.OwnerLine = g.Nodes[id].Line
 						if len(u.Instances) >= maxCalls {
-							return tooLarge
+							return exceeded("file_instances", len(u.Instances)+1, maxCalls).at("", s.Line)
 						}
 						u.Instances = append(u.Instances, instance.instanceFact)
 					}
@@ -240,7 +240,7 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 				}
 				if ok || additional {
 					if len(instances) >= g.callLimit() {
-						return tooLarge
+						return exceeded("recovered_instances", len(instances)+1, g.callLimit()).at("", s.Line)
 					}
 					name := words[3]
 					instances = append(instances, item{instanceFact{Owner: mod.Name, Type: typ.name, Name: name.name, Scope: scope, Line: typ.line, NameLine: name.line, Column: name.column, Recovered: true}, additional})
@@ -259,7 +259,7 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		}
 		if word == "begin" {
 			if len(blocks) >= 256 {
-				return tooLarge
+				return exceeded("block_depth", len(blocks)+1, 256).at("", s.Line)
 			}
 			blocks = append(blocks, len(scope))
 		} else if word == "end" && len(blocks) > 0 {

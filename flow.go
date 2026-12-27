@@ -268,7 +268,7 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 				indent = s.Column
 			}
 			if len(statement) >= statementLimit {
-				return tooLarge
+				return exceeded("statement_tokens", len(statement)+1, statementLimit).at(g.paths[file], line)
 			}
 			word := s.TokenText()
 			if verilog && word == symbol {

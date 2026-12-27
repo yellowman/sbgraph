@@ -156,7 +156,7 @@ func (g *graph) readAsm(index int, text string) error {
 		if name != "" {
 			end(line - 1)
 			if len(g.Nodes) >= maxSymbols {
-				return tooLarge
+				return exceeded("file_definitions", len(g.Nodes)+1, maxSymbols).at("", line)
 			}
 			current = len(g.Nodes)
 			g.Nodes = append(g.Nodes, node{File: index, Line: line, Name: name, lang: lang})
