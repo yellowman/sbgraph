@@ -30,6 +30,15 @@ func (s *scope) get(k string) binding {
 	}
 	return binding{}
 }
+
+// A parameter can be a typed receiver and a positional callback. Learning
+// its annotation must preserve the slot assigned on entry to the function.
+func (s *scope) parameterType(name, typ string) {
+	b := s.locals[name]
+	b.typ = typ
+	s.set(name, b)
+}
+
 func atom(n ts.Node, data []byte) string {
 	if n.IsNull() || n.EndByte()-n.StartByte() > 256 {
 		return ""
@@ -96,7 +105,7 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 		}
 	case "required_parameter", "optional_parameter":
 		if lang == javascript {
-			s.set(identifier(field("pattern"), data), binding{typ: strings.TrimSpace(strings.TrimPrefix(atom(field("type"), data), ":"))})
+			s.parameterType(identifier(field("pattern"), data), strings.TrimSpace(strings.TrimPrefix(atom(field("type"), data), ":")))
 		}
 	case "typed_parameter", "typed_default_parameter", "formal_parameter", "parameter_declaration", "local_variable_declaration", "declaration":
 		if lang != python && lang != java && lang != native {
@@ -115,7 +124,12 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 				name = identifier(d.ChildByFieldName("name"), data)
 			}
 		}
-		s.set(name, binding{typ: lastPart(atom(field("type"), data))})
+		typ := lastPart(atom(field("type"), data))
+		if lang == python {
+			s.parameterType(name, typ)
+		} else {
+			s.set(name, binding{typ: typ})
+		}
 	case "assignment", "variable_declarator", "assignment_expression", "init_declarator":
 		left, right := field("left"), field("right")
 		if left.IsNull() {
@@ -221,6 +235,14 @@ func (s *scope) parameters(n ts.Node, lang family, name string, data []byte) {
 	for i, arg := range syntaxChildren(args) {
 		if i == 32 {
 			break
+		}
+		switch arg.Type() {
+		case "required_parameter", "optional_parameter":
+			arg = arg.ChildByFieldName("pattern")
+		case "typed_parameter":
+			arg = syntaxChild(arg, 0)
+		case "typed_default_parameter", "default_parameter":
+			arg = arg.ChildByFieldName("name")
 		}
 		key := identifier(arg, data)
 		if key != "" && key != "self" && key != "cls" {

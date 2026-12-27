@@ -24,6 +24,10 @@ func TestDispatch(t *testing.T) {
 		{"VHDL comment", []file{{"unit.vhd", "entity e is end e; architecture rtl of e is function plus(a:integer) return integer is begin return a+1; end function; begin y <= plus -- arg\n(1); end rtl;"}}, [][2]int{{0, 1}}},
 		{"C++ comment", []file{{"file.cpp", "int leaf(){return 1;} int top(){return (/* fn */leaf)();}"}}, [][2]int{{1, 0}}},
 		{"Kotlin comment", []file{{"file.kt", "fun /* name */ leaf(){}\nfun top(){leaf()}"}}, [][2]int{{1, 0}}},
+		{"TypeScript callback", []file{{"cb.ts", "function invoke(fn: () => void){fn()} function leaf(){} function top(){invoke(/* handler */leaf)}"}}, [][2]int{{2, 0}, {0, 1}}},
+		{"TSX optional callback", []file{{"cb.tsx", "function invoke(fn?: () => void){if(fn) fn()} function leaf(){} function top(){invoke(leaf)}"}}, [][2]int{{2, 0}, {0, 1}}},
+		{"Python typed callback", []file{{"cb.py", "def invoke(fn: object): fn()\ndef leaf(): pass\ndef top(): invoke(leaf)"}}, [][2]int{{2, 0}, {0, 1}}},
+		{"TypeScript receiver", []file{{"a.ts", "class A{f(){}} class B{f(){}} function top(a: A){a.f()}"}}, [][2]int{{2, 0}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := check(t, tc.files...)
