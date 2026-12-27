@@ -265,6 +265,10 @@ path itself is optional.
   definitions. `Prefix` and `Tail` show the parts left unmatched.
 - Numeric indices are ignored during source lookup and retained in the
   output. This cannot tell whether a particular lane was elaborated.
+- Vivado block RAM pins such as `DINBDIN[7]` and `WEBWE[0]` keep their
+  bit select in `Location.Pin`. For `a_word_cache_q_reg/DINBDIN[7]`,
+  the source candidate is `a_word_cache_q`. The pin index alone does
+  not identify an RTL bit.
 - The final register can include field names and replica suffixes after
   indices, as in `foo_reg[3]_rep__6/Q` or `cmd_q_reg[epoch][10]/D`.
   The path, terminal spelling and pin stay intact. Only the source lookup

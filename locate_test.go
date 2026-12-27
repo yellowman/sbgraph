@@ -119,6 +119,24 @@ func TestLocateExternalAndDuplicate(t *testing.T) {
 	}
 }
 
+func TestLocateRAMPin(t *testing.T) {
+	f := file{"ram.sv", "module ram;\n logic [7:0] a_word_cache_q;\n initial a_word_cache_q = 0;\nendmodule\n"}
+	for _, pin := range []string{"DINBDIN[7]", "DINADIN[0]", "DINPBDINP[1]", "DOUTADOUT[3]", "DOUTPBDOUTP[0]", "ADDRARDADDR[14]", "ADDRBWRADDR[2]", "WEA[1]", "WEBWE[7]", "ENARDEN", "RSTRAMB"} {
+		path := "a_word_cache_q_reg/" + pin
+		g := scanRequest(t, request{Action: "locate", Symbol: path}, f)
+		p := g.Location
+		if p.Path != path || p.Pin != pin || p.Tail != "a_word_cache_q_reg" || !slices.Equal(p.Signals, []string{"a_word_cache_q"}) || len(g.Flow) != 2 || g.Flow[1].Kind != "write" {
+			t.Errorf("%s: %+v %+v", path, p, g.Flow)
+		}
+	}
+	for _, name := range []string{"lane[7]", "DINBDIN_extra[7]", "DINBDIN[1][2]", "ENARDEN[0]", "DINBDIN[7]/u_ram"} {
+		p, err := parseEndpoint("top/"+name, "")
+		if err != nil || p.Pin != "" {
+			t.Errorf("misread hierarchy %q: %+v %v", name, p, err)
+		}
+	}
+}
+
 func TestDecoratedRegister(t *testing.T) {
 	for _, tail := range []string{
 		"busy_q_reg[0]_rep", "busy_q_reg[3]_replica", "busy_q_reg[1]_replica_1",
