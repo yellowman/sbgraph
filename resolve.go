@@ -92,13 +92,8 @@ func (g *graph) annotated(from, line int, name string, h ref) {
 	if name == "" || g.namesOnly || len(g.calls) > g.callLimit() {
 		return
 	}
-	if h != (ref{}) {
-		if g.refs == nil {
-			g.refs = map[int]ref{}
-		}
-		g.refs[len(g.calls)] = h
-	}
 	g.addCall(from, line, name)
+	g.calls[len(g.calls)-1].setHint(h)
 }
 
 func module(path string) string {
@@ -157,9 +152,9 @@ func (g *graph) link(r request) error {
 		byName[k] = append(byName[k], id)
 	}
 	budget := g.edgeLimit() * 8
-	for pos, c := range g.calls {
+	for _, c := range g.calls {
 		from := g.Nodes[c.from]
-		info := g.refs[pos]
+		info := c.hint()
 		// Passing a callable is useful evidence for incoming lookups.
 		// Never turn it into an invocation in the default call graph.
 		value := info.why == "value reference"
@@ -415,8 +410,8 @@ func (g *graph) bindTarget(field string, target callbackTarget) {
 }
 
 func (g *graph) expandBindings() error {
-	for i, c := range g.calls {
-		hint := g.refs[i]
+	for _, c := range g.calls {
+		hint := c.hint()
 		if hint.why != "field" && hint.why != "parameter" {
 			continue
 		}

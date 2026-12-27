@@ -58,11 +58,14 @@ func loadSnapshot(dir, root string, r request) (*snapshot, error) {
 	return c, nil
 }
 func (c *snapshot) key(f file) string {
+	return c.keyBytes(f.Path, []byte(f.Text))
+}
+func (c *snapshot) keyBytes(path string, data []byte) string {
 	h := sha256.New()
 	io.WriteString(h, c.prefix)
-	io.WriteString(h, f.Path)
+	io.WriteString(h, path)
 	h.Write([]byte{0})
-	io.WriteString(h, f.Text)
+	h.Write(data)
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 func (c *snapshot) save() error {

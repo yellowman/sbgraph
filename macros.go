@@ -18,17 +18,57 @@ type header struct {
 	conditional bool
 }
 
+// Generated headers can repeat millions of register names. Intern the exact
+// spelling across files, and retain just the line for a single unconditional
+// definition without an alias. It still shadows aliases from earlier includes.
+// Compact only after preprocessing and cache serialization are complete.
+func (g *graph) appendUnit(u unit) {
+	if len(u.Macros) >= 1024 {
+		if g.macroIDs == nil {
+			g.macroIDs = make(map[string]uint32)
+		}
+		var rest map[string][]macroDef
+		for name, defs := range u.Macros {
+			if len(defs) == 1 && defs[0].Line > 0 && defs[0] == (macroDef{Line: defs[0].Line}) {
+				if u.literals == nil {
+					u.literals = make(map[uint32]int)
+				}
+				u.literals[g.macroID(name)] = defs[0].Line
+			} else {
+				if rest == nil {
+					rest = make(map[string][]macroDef)
+				}
+				rest[name] = defs
+			}
+		}
+		u.Macros = rest
+	}
+	g.units = append(g.units, u)
+}
+
+func (g *graph) macroID(name string) uint32 {
+	if id := g.macroIDs[name]; id != 0 {
+		return id
+	}
+	id := uint32(len(g.macroIDs) + 1)
+	g.macroIDs[name] = id
+	return id
+}
+
 type macroIndex struct {
 	units []unit
-	names map[string]bool
+	names map[string]uint32
 	req   request
 }
 
 func (g *graph) macroIndex(r request, index map[string][]int) macroIndex {
-	m := macroIndex{g.units, map[string]bool{}, r}
+	if g.macroIDs == nil {
+		g.macroIDs = make(map[string]uint32)
+	}
+	m := macroIndex{g.units, g.macroIDs, r}
 	for i, u := range g.units {
 		for k := range u.Macros {
-			m.names[k] = true
+			g.macroID(k)
 		}
 		for _, inc := range u.Includes {
 			files := map[int]bool{}
@@ -46,6 +86,11 @@ func (g *graph) macroIndex(r request, index map[string][]int) macroIndex {
 func (m macroIndex) find(file, line int, name string, path []int, budget *int) (macroDef, int) {
 	u := m.units[file]
 	d, _ := u.localMacro(name, line)
+	if u.literals != nil {
+		if at := u.literals[m.names[name]]; at > 0 && at < line {
+			d.Line = at
+		}
+	}
 	owner := file
 	if len(u.headers) == 0 {
 		return d, owner
@@ -100,7 +145,7 @@ func (m macroIndex) resolve(file, line int, word string, hdl, call bool) (string
 			name = name[1:]
 		}
 		d, owner := macroDef{}, -1
-		if m.names[name] {
+		if m.names[name] != 0 {
 			d, owner = m.find(file, line, name, nil, &budget)
 		}
 		if !d.Conditional && d.Line == 0 {
@@ -162,7 +207,7 @@ func (g *graph) resolveMacros(r request, index map[string][]int) macroIndex {
 	}
 	for i, c := range g.calls {
 		from := g.Nodes[c.from]
-		info := g.refs[i]
+		info := c.hint()
 		hdl := from.lang == verilogLang
 		if !hdl && (from.lang != native || info.why != "") {
 			continue
@@ -176,14 +221,12 @@ func (g *graph) resolveMacros(r request, index map[string][]int) macroIndex {
 			g.Unresolved++
 			continue
 		}
-		if g.refs == nil {
-			g.refs = map[int]ref{}
-		}
+
 		if info.why != "" {
 			info.why += " "
 		}
 		info.why += "macro:" + c.name
-		g.refs[i] = info
+		g.calls[i].setHint(info)
 	}
 	return m
 }
@@ -209,7 +252,7 @@ func (g *graph) macroSites(i int, f file, r request) {
 		s.File = i
 		g.Macros = append(g.Macros, s)
 	})
-	g.units = append(g.units, u)
+	g.appendUnit(u)
 }
 
 func (g *graph) resolveSites(r request) {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -205,6 +206,44 @@ func TestMacroSiteIncludes(t *testing.T) {
 		if !strings.Contains(text, "app.c:2:16 use RUN -> leaf [resolved alias.h:1]") ||
 			!strings.Contains(text, "app.c:3:1 undef RUN") || !strings.Contains(text, "use RUN [unbound]") {
 			t.Fatal(text)
+		}
+	}
+}
+
+func TestLargeHeaderMacroStorage(t *testing.T) {
+	// Include the same spelling in two headers, at different lines. Resolution
+	// must be identical before and after compaction, including before a define.
+	var g graph
+	var original []unit
+	for i, path := range []string{"a.h", "b.h"} {
+		u := unit{Macros: map[string][]macroDef{
+			"ALIAS": {{Line: 1, Target: "fn"}},
+			"COND":  {{Line: 2, Conditional: true}},
+			"FN":    {{Line: 3, Function: true}},
+			"REDEF": {{Line: 4, Target: "old"}, {Line: 6, Undef: true}, {Line: 9}},
+		}}
+		for n := 0; n < 1100; n++ {
+			u.Macros[fmt.Sprintf("REG_%d", n)] = []macroDef{{Line: n + 10 + i}}
+		}
+		g.paths = append(g.paths, path)
+		g.modules = append(g.modules, module(path))
+		original = append(original, u)
+		g.appendUnit(u)
+	}
+	if len(g.units[0].literals) != 1100 || len(g.units[0].Macros) != 4 {
+		t.Fatal("expected only plain definitions to be compacted")
+	}
+	m := g.macroIndex(request{}, g.fileIndex())
+	for i, u := range original {
+		for _, name := range []string{"REG_0", "REG_1099", "ALIAS", "COND", "FN", "REDEF", "ABSENT"} {
+			for _, line := range []int{1, 3, 5, 7, 10, 11, 12, 1111} {
+				want, _ := u.localMacro(name, line)
+				budget := 512
+				got, _ := m.find(i, line, name, nil, &budget)
+				if got != want {
+					t.Fatalf("%d %s line %d: got %+v want %+v", i, name, line, got, want)
+				}
+			}
 		}
 	}
 }

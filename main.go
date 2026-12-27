@@ -58,6 +58,28 @@ type call struct {
 	from, line int
 	name       string
 }
+
+// Keep optional resolution evidence with its call across file merges.
+// The embedded call remains the identity used for Verilog deduplication.
+type callSite struct {
+	call
+	evidence *ref
+}
+
+func (c *callSite) setHint(h ref) {
+	if h != (ref{}) {
+		value := h
+		c.evidence = &value
+	}
+}
+
+func (c callSite) hint() ref {
+	if c.evidence == nil {
+		return ref{}
+	}
+	return *c.evidence
+}
+
 type graph struct {
 	Findings     []finding      `json:",omitempty"`
 	Location     *endpoint      `json:",omitempty"`
@@ -72,13 +94,13 @@ type graph struct {
 	Dependencies [][2]int       `json:",omitempty"`
 	Nodes        []node
 	Edges        [][3]int // caller, callee, call line
-	calls        []call
+	calls        []callSite
 	modules      []string
 	paths        []string
 	Excluded     []int `json:",omitempty"`
 	Skipped      []int `json:",omitempty"`
 	units        []unit
-	refs         map[int]ref
+	macroIDs     map[string]uint32
 	Hints        map[int]string `json:",omitempty"`
 	Unresolved   int            `json:",omitempty"`
 	large        bool
@@ -90,7 +112,7 @@ var tooLarge = errors.New("graph limit exceeded")
 
 func (g *graph) addCall(from, line int, name string) {
 	if !g.namesOnly && len(g.calls) <= g.callLimit() {
-		g.calls = append(g.calls, call{from, line, name})
+		g.calls = append(g.calls, callSite{call: call{from, line, name}})
 	}
 }
 
@@ -549,7 +571,7 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		if cache != nil {
 			key = cache.key(f)
 			if raw := cache.entries[key]; len(raw) > 0 && cache.used+len(raw) <= snapshotLimit {
-				if part.restore(raw) == nil {
+				if part.restore(&pack, raw) == nil {
 					cache.live[key] = true
 					cache.used += len(raw)
 					cache.hits++
@@ -561,7 +583,7 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		if len(part.units) > 0 {
 			// Cached facts are linked against the current file set below.
 		} else if len(packet.Facts) > 0 {
-			if err := part.restore(packet.Facts); err != nil {
+			if err := part.restore(&pack, packet.Facts); err != nil {
 				return sourceError(f.Path, err)
 			}
 		} else if err := part.parse(f, req); err != nil {
@@ -620,7 +642,7 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 	if err := g.finish(req); err != nil {
 		return err
 	}
-	g.calls, g.refs = nil, nil
+	g.calls = nil
 	b, err := json.Marshal(g)
 	if err != nil {
 		return err

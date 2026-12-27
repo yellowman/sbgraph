@@ -27,13 +27,25 @@ type factCall struct {
 
 const maxFactBytes = 2 << 20
 
-type packer struct{ writer *flate.Writer }
+// Reuse compression state within one request. Decoded bytes are scratch
+// space only. JSON decoding copies all strings retained by the graph.
+type packer struct {
+	writer  *flate.Writer
+	reader  io.ReadCloser
+	decoded bytes.Buffer
+}
 
 func (g *graph) freeze(p *packer) []byte {
 	if len(g.Nodes)+len(g.calls) > 8000 {
 		return nil
 	}
 	f := facts{Unit: g.units[0], Nodes: g.Nodes, Pointers: g.pointers, Unresolved: g.Unresolved}
+	if len(g.Nodes) > 0 {
+		f.Tags = make([][5]int, 0, len(g.Nodes))
+	}
+	if len(g.calls) > 0 {
+		f.Calls = make([]factCall, 0, len(g.calls))
+	}
 	for _, n := range g.Nodes {
 		tag := [5]int{int(n.lang), n.arity, 0, n.begin, n.stop}
 		if n.local {
@@ -41,8 +53,8 @@ func (g *graph) freeze(p *packer) []byte {
 		}
 		f.Tags = append(f.Tags, tag)
 	}
-	for i, c := range g.calls {
-		h := g.refs[i]
+	for _, c := range g.calls {
+		h := c.hint()
 		f.Calls = append(f.Calls, factCall{c.from, c.line, c.name, h.owner, h.module, h.why, h.signature, h.arity})
 	}
 	data, _ := json.Marshal(f)
@@ -59,14 +71,21 @@ func (g *graph) freeze(p *packer) []byte {
 	p.writer.Close()
 	return out.Bytes()
 }
-func (g *graph) restore(raw []byte) error {
+func (g *graph) restore(p *packer, raw []byte) error {
 	var f facts
 	if len(raw) > cacheLimit {
 		return exceeded("compressed_cache_bytes", len(raw), cacheLimit)
 	}
-	reader := flate.NewReader(bytes.NewReader(raw))
-	defer reader.Close()
-	data, err := io.ReadAll(io.LimitReader(reader, maxFactBytes+1))
+	src := bytes.NewReader(raw)
+	if p.reader == nil {
+		p.reader = flate.NewReader(src)
+	} else if err := p.reader.(flate.Resetter).Reset(src, nil); err != nil {
+		return err
+	}
+	defer p.reader.Close()
+	p.decoded.Reset()
+	_, err := p.decoded.ReadFrom(io.LimitReader(p.reader, maxFactBytes+1))
+	data := p.decoded.Bytes()
 	if len(data) > maxFactBytes {
 		return exceeded("decoded_cache_bytes", len(data), maxFactBytes)
 	}
@@ -92,6 +111,7 @@ func (g *graph) restore(raw []byte) error {
 		g.Nodes[i].arity = t[1]
 		g.Nodes[i].local = t[2] != 0
 	}
+	g.calls = make([]callSite, 0, len(f.Calls))
 	for _, c := range f.Calls {
 		if c.From < 0 || c.From >= len(g.Nodes) {
 			return errors.New("invalid cached call source")
@@ -115,8 +135,12 @@ func (g *graph) merge(part *graph, i int) error {
 		n.File = i
 		g.Nodes = append(g.Nodes, n)
 	}
-	for j, c := range part.calls {
-		g.annotated(offset+c.from, c.line, c.name, part.refs[j])
+	if !g.namesOnly {
+		start := len(g.calls)
+		g.calls = append(g.calls, part.calls...)
+		for j := start; j < len(g.calls); j++ {
+			g.calls[j].from += offset
+		}
 	}
 	for k, vs := range part.pointers {
 		for _, v := range vs {
@@ -127,6 +151,6 @@ func (g *graph) merge(part *graph, i int) error {
 		}
 	}
 	g.Unresolved += part.Unresolved
-	g.units = append(g.units, part.units[0])
+	g.appendUnit(part.units[0])
 	return nil
 }

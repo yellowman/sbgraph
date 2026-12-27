@@ -21,6 +21,7 @@ type unit struct {
 	Instances        []instanceFact        `json:",omitempty"`
 	Digest           string                `json:",omitempty"`
 	Includes         []includeSite         `json:",omitempty"`
+	literals         map[uint32]int
 	headers          []header
 	visible          map[int]bool
 }

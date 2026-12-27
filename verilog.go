@@ -64,9 +64,9 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		}
 	}
 	seen := map[call]int{}
-	for i, c := range g.calls {
-		if g.refs[i].why == "instance" {
-			seen[c]++
+	for _, c := range g.calls {
+		if c.hint().why == "instance" {
+			seen[c.call]++
 		}
 	}
 

@@ -129,7 +129,10 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot, b
 			return g, err
 		}
 		remaining -= len(data)
-		f := file{path, string(data)}
+		f := file{Path: path}
+		if cache == nil || g.Location != nil || r.Action == "flow" || r.Action == "references" || r.Action == "macros" {
+			f.Text = string(data)
+		}
 		g.modules = append(g.modules, module(path))
 		if r.Action == "references" {
 			if err := g.references(i, f, r); err != nil {
@@ -144,9 +147,9 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot, b
 		part := graph{namesOnly: g.namesOnly}
 		key := ""
 		if cache != nil {
-			key = cache.key(f)
+			key = cache.keyBytes(path, data)
 			if raw := cache.entries[key]; len(raw) > 0 && cache.used+len(raw) <= snapshotLimit {
-				if part.restore(raw) == nil {
+				if part.restore(&pack, raw) == nil {
 					cache.live[key] = true
 					cache.used += len(raw)
 					cache.hits++
@@ -156,6 +159,9 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot, b
 			}
 		}
 		if len(part.units) == 0 {
+			if f.Text == "" {
+				f.Text = string(data)
+			}
 			if err = part.parse(f, r); err != nil {
 				if strings.EqualFold(filepath.Ext(path), ".go") && !errors.Is(err, tooLarge) {
 					g.Skipped = append(g.Skipped, i)

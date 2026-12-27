@@ -308,7 +308,11 @@ func readSource(root *os.Root, path string, remaining, total int) ([]byte, error
 	if info.Size() > int64(limit) {
 		return nil, over(info.Size())
 	}
-	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
+	// Size is only a hint. Continue through EOF to catch concurrent growth.
+	var buf bytes.Buffer
+	buf.Grow(int(info.Size()) + bytes.MinRead)
+	_, err = buf.ReadFrom(io.LimitReader(f, int64(limit)+1))
+	data := buf.Bytes()
 	if len(data) > limit {
 		return nil, over(int64(len(data)))
 	}
