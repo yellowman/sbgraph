@@ -254,7 +254,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			// These forms share syntax. In a generate block the grammar can
 			// pick interface_instantiation for a parameterized module or an
 			// indexed port. Resolve the type against module definitions.
-			if lang == verilogLang && active >= 0 && !g.namesOnly {
+			if lang == verilogLang && active >= 0 {
 				id := atom(syntaxChild(n, 0), data)
 				// A procedural task call can parse as a checker with a
 				// missing instance name. Modules cannot occur here.

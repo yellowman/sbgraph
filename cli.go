@@ -17,8 +17,8 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.4.1"
-const usage = `sbgraph [options] outline|dependencies|cycles
+const version = "1.4.2"
+const usage = `sbgraph [options] outline [FILE] | dependencies | cycles
 sbgraph [options] references|implementations SYMBOL
 sbgraph [options] affected FILE [FILE ...]
 sbgraph [options] context "TASK"
@@ -133,7 +133,11 @@ func cli(args []string, out io.Writer) error {
 		if req.Action == "references" {
 			*cacheDir = ""
 		}
-	case "outline", "dependencies", "cycles":
+	case "outline":
+		if fs.NArg() > 2 || fs.NArg() == 2 && (req.Symbol == "" || filepath.Base(req.Symbol) != req.Symbol || !filepath.IsLocal(req.Symbol) || req.Symbol == "." || req.Symbol == ".git") {
+			return errors.New("outline takes one file name under -root")
+		}
+	case "dependencies", "cycles":
 		if fs.NArg() != 1 {
 			return errors.New(usage)
 		}
@@ -153,11 +157,30 @@ func cli(args []string, out io.Writer) error {
 	if *bounded {
 		capFiles = maxFiles
 	}
-	paths, err := sources(dir, capFiles)
+	var paths []string
+	if req.Action == "outline" && req.Symbol != "" {
+		info, e := dir.Lstat(req.Symbol)
+		if e != nil {
+			return e
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("outline requires a regular file")
+		}
+		if supported(req.Symbol) || outlineOnly(strings.ToLower(filepath.Ext(req.Symbol))) {
+			paths = []string{req.Symbol}
+		}
+		req.Symbol = ""
+	} else {
+		paths, err = sources(dir, capFiles, req.Action == "outline")
+	}
 	if err != nil {
 		return err
 	}
 	if len(paths) == 0 {
+		if req.Action == "outline" && !*raw {
+			_, err := fmt.Fprintln(out, "No supported source files. Use a text or binary reader for other formats.")
+			return err
+		}
 		return errors.New("no supported files")
 	}
 	var g graph
@@ -243,7 +266,7 @@ func supported(path string) bool {
 	}
 	return false
 }
-func sources(root *os.Root, capFiles int) ([]string, error) {
+func sources(root *os.Root, capFiles int, outline bool) ([]string, error) {
 	var paths []string
 	dirs := []string{"."}
 	visited := 0
@@ -274,7 +297,7 @@ func sources(root *os.Root, capFiles int) ([]string, error) {
 					continue
 				}
 				dirs = append(dirs, name)
-			} else if e.Type().IsRegular() && supported(name) {
+			} else if e.Type().IsRegular() && (supported(name) || outline && outlineOnly(strings.ToLower(filepath.Ext(name)))) {
 				paths = append(paths, name)
 				if len(paths) > capFiles {
 					return nil, exceeded("source_files", len(paths), capFiles).at(name, 0)
@@ -477,7 +500,9 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		if g.Clipped {
 			fmt.Fprintf(out, "[flow truncated at %d sites]\n", maxFlowSites)
 		}
-	case "outline", "query":
+	case "outline":
+		return renderOutline(out, root, paths, g, label)
+	case "query":
 		previous := -1
 		var lines [][]byte
 		for _, n := range g.Nodes {

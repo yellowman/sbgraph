@@ -30,6 +30,12 @@ and `[by name]` tells you how sbgraph inferred each link.
 The graph lives in memory. Results go to stdout as text or JSON. sbgraph
 never executes project code or contacts a server. Disk caching is opt-in.
 
+For a single file, pass its basename to `outline` and its directory to
+`-root`. The command reads only that file. Directory outlines also cover
+yacc rules and C helpers, patch hunks, and manual sections. These entries
+stay out of call graphs. Shell discovery includes `.ksh`. Text outlines
+show Python declarations and RTL module headers and instances.
+
 ## Build
 
 Use Go 1.25 or later and a C compiler for the embedded Tree-sitter grammars.
@@ -64,6 +70,7 @@ maps to `sbgraph -limit 2 -depth 1 -- explore render`.
 
 ```sh
 sbgraph outline
+sbgraph -root src outline worker.c
 sbgraph search 'save row'
 sbgraph -limit 2 -depth 3 explore Store.save
 sbgraph -root /usr/src/sys callers uvn_get

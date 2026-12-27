@@ -63,6 +63,7 @@ var extensions = map[string]family{
 	".sv":    verilogLang,
 	".vhd":   vhdlLang,
 	".bash":  bashLang,
+	".ksh":   bashLang,
 	".kts":   kotlinLang,
 	".v":     verilogLang,
 	".vh":    verilogLang,

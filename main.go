@@ -446,6 +446,9 @@ func (g *graph) parse(f file, req request) error {
 	var err error
 	first := len(g.Nodes)
 	ext := strings.ToLower(filepath.Ext(f.Path))
+	if req.Action == "outline" && outlineOnly(ext) {
+		return g.outlineDocument(f, ext)
+	}
 	u := unit{}
 	if extensions[ext] == verilogLang && !g.namesOnly {
 		u.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(f.Text)))
