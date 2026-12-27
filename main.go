@@ -58,6 +58,7 @@ type call struct {
 	name       string
 }
 type graph struct {
+	Macros       []macroSite    `json:",omitempty"`
 	Matches      []match        `json:",omitempty"`
 	Total        int            `json:",omitempty"`
 	Flow         []flowSite     `json:",omitempty"`
@@ -506,6 +507,13 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		if i >= maxFiles || size > maxBytes {
 			return tooLarge
 		}
+		if req.Action == "macros" {
+			if f.Text == "" && len(packet.Facts) > 0 {
+				return errors.New("macros needs source text")
+			}
+			g.macroSites(i, f, req)
+			continue
+		}
 
 		part := graph{namesOnly: g.namesOnly}
 		var key string
@@ -621,6 +629,10 @@ func main() {
 	}
 }
 func (g *graph) finish(req request) error {
+	if req.Action == "macros" {
+		g.resolveSites(req)
+		return nil
+	}
 	if req.Action == "flow" {
 		return nil
 	}

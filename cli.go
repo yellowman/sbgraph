@@ -15,7 +15,7 @@ import (
 
 const version = "1.2.0"
 const usage = `sbgraph [options] outline|dependencies
-sbgraph [options] query|callers|callees|impact|flow SYMBOL
+sbgraph [options] query|callers|callees|impact|flow|macros SYMBOL
 sbgraph [options] search|explore QUERY
 sbgraph --stream    read newline-separated JSON packets from stdin
 Options: -root DIR  -bounded  -json  -cache DIR  -stats  -limit N  -depth 1..12  -D NAME[=VALUE]  -U NAME  -I DIR  -version`
@@ -74,6 +74,13 @@ func cli(args []string, out io.Writer) error {
 		return errors.New("depth must be 1 to 12")
 	}
 	switch req.Action {
+	case "macros":
+		req.Symbol = strings.TrimPrefix(req.Symbol, "`")
+		if fs.NArg() != 2 || !simpleName(req.Symbol) {
+			return errors.New("expected a macro name")
+		}
+		// Uses must come from the current text, not compressed graph facts.
+		*cacheDir = ""
 	case "outline", "dependencies":
 		if fs.NArg() != 1 {
 			return errors.New(usage)
@@ -283,6 +290,33 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 	}
 	found := false
 	switch r.Action {
+	case "macros":
+		for _, s := range g.Macros {
+			found = true
+			fmt.Fprintf(out, "%s:%d:%d %s %s", paths[s.File], s.Line, s.Column, s.Kind, s.Name)
+			if s.Body != "" {
+				fmt.Fprintf(out, " %s", s.Body)
+			}
+			if s.Conditional {
+				fmt.Fprint(out, " [conditional]")
+			}
+			if s.Origin != nil {
+				if s.Target != "" {
+					fmt.Fprintf(out, " -> %s", s.Target)
+				}
+				fmt.Fprintf(out, " [%s", s.Origin.Status)
+				if s.Origin.File >= 0 {
+					fmt.Fprintf(out, " %s:%d", paths[s.Origin.File], s.Origin.Line)
+				} else if s.Origin.Status == "resolved" {
+					fmt.Fprint(out, " build flag")
+				}
+				fmt.Fprint(out, "]")
+			}
+			fmt.Fprintln(out)
+		}
+		if g.Clipped {
+			fmt.Fprintln(out, "[macro sites truncated]")
+		}
 	case "search", "explore":
 		for _, m := range g.Matches {
 			found = true

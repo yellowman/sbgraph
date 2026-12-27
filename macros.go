@@ -186,3 +186,41 @@ func (g *graph) resolveMacros(r request, index map[string][]int) {
 		g.refs[i] = info
 	}
 }
+
+// A named macro lookup scans current tokens. It works for value macros
+// and unresolved references without making either into graph edges.
+type macroSite struct {
+	File, Line, Column int
+	Kind, Name         string
+	Body, Target       string    `json:",omitempty"`
+	Conditional        bool      `json:",omitempty"`
+	Origin             *macroRef `json:",omitempty"`
+}
+
+func (g *graph) macroSites(i int, f file, r request) {
+	var u unit
+	ext := strings.ToLower(filepath.Ext(f.Path))
+	u.scanDirectives(ext, f.Text, r, func(s macroSite) {
+		if len(g.Macros) >= 1000 {
+			g.Clipped = true
+			return
+		}
+		s.File = i
+		g.Macros = append(g.Macros, s)
+	})
+	g.units = append(g.units, u)
+}
+
+func (g *graph) resolveSites(r request) {
+	m := g.macroIndex(r, g.fileIndex())
+	for i, s := range g.Macros {
+		if s.Kind != "use" {
+			continue
+		}
+		t, o := m.resolve(s.File, s.Line, s.Name, strings.HasPrefix(s.Name, "`"), true)
+		if o == nil {
+			t, o = "", &macroRef{s.Name, "unbound", -1, 0}
+		}
+		g.Macros[i].Target, g.Macros[i].Origin = t, o
+	}
+}

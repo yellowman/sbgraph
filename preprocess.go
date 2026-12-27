@@ -130,8 +130,12 @@ type branch struct {
 // Leave unknown alternatives visible but do not pick a definition from one
 // of them merely because it occurs last in the input.
 func (u *unit) preprocess(ext, text string, r request) string {
+	return u.scanDirectives(ext, text, r, nil)
+}
+
+func (u *unit) scanDirectives(ext, text string, r request, emit func(macroSite)) string {
 	mark := directiveMark(ext)
-	if mark == 0 || !strings.ContainsRune(text, mark) {
+	if mark == 0 || emit == nil && !strings.ContainsRune(text, mark) {
 		return text
 	}
 	var s scanner.Scanner
@@ -143,6 +147,9 @@ func (u *unit) preprocess(ext, text string, r request) string {
 	s.Error = func(*scanner.Scanner, string) {}
 	var masked []byte
 	blank := func(start, end int) {
+		if emit != nil {
+			return
+		}
 		if masked == nil {
 			masked = []byte(text)
 		}
@@ -160,9 +167,12 @@ func (u *unit) preprocess(ext, text string, r request) string {
 		initial := first
 		first = false
 		if t != mark {
+			if emit != nil && on && mark == '#' && t == scanner.Ident && s.TokenText() == r.Symbol {
+				emit(macroSite{Kind: "use", Name: r.Symbol, Line: s.Line, Column: s.Column, Conditional: maybe})
+			}
 			continue
 		}
-		begin, line := s.Offset, s.Line
+		begin, line, column := s.Offset, s.Line, s.Column
 		if mark == '#' && strings.TrimSpace(text[begin-s.Column+1:begin]) != "" {
 			continue
 		}
@@ -173,6 +183,9 @@ func (u *unit) preprocess(ext, text string, r request) string {
 		switch op {
 		case "ifdef", "ifndef", "if", "elsif", "elif", "else", "endif", "define", "undef", "include":
 		default:
+			if emit != nil && on && mark == '`' && op == r.Symbol {
+				emit(macroSite{Kind: "use", Name: "`" + op, Line: line, Column: column, Conditional: maybe})
+			}
 			continue
 		}
 		start := s.Offset + len(op)
@@ -210,6 +223,13 @@ func (u *unit) preprocess(ext, text string, r request) string {
 			}
 			name = strings.Clone(name)
 			u.Macros[name] = append(u.Macros[name], d)
+			if emit != nil && name == r.Symbol {
+				body := strings.TrimSpace(arg[len(name):])
+				if len(body) > 256 {
+					body = body[:256] + "..."
+				}
+				emit(macroSite{Kind: op, Name: name, Line: line, Column: column, Conditional: maybe, Body: strings.Clone(body), Target: d.Target})
+			}
 			continue
 		}
 		if op == "ifdef" || op == "ifndef" || op == "if" {

@@ -35,6 +35,7 @@ sbgraph -json callees main
 sbgraph -depth 8 impact parse
 sbgraph -D DEBUG -U TRACE -I include dependencies
 sbgraph -D CORE=fast_core -U SIM -I rtl/include callers fast_core
+sbgraph -json macros CORE
 sbgraph flow value
 ```
 
@@ -145,6 +146,15 @@ at 12 steps. Includes are bounded to 32 levels and 512 visits per lookup.
 Each file is scanned independently. Header-defined branch conditions,
 token pasting, arbitrary argument substitution and macros that emit whole
 declarations can require a compiler or an HDL preprocessor.
+
+Use `macros NAME` to inspect a spelling in C, C++, Verilog and SystemVerilog.
+The `Macros` array lists define, undef and use sites in input order, with
+one-based lines and columns. Each use reports its inferred target and
+definition origin, or a status such as `ambiguous`, `unexpanded` or
+`unbound`. For C a bare token can be an ordinary identifier. The query
+scans current text, skips comments and strings, and omits references
+within directives. It bypasses the cache, shows at most 256 bytes of a
+definition body and sets `Clipped` if more than 1,000 sites match.
 
 Use the evidence label on each edge. A file-local target or an included
 definition has scope evidence. Matching arity narrows Java and C# overloads.

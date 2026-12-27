@@ -119,6 +119,10 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 		remaining -= len(data)
 		f := file{path, string(data)}
 		g.modules = append(g.modules, module(path))
+		if r.Action == "macros" {
+			g.macroSites(i, f, r)
+			continue
+		}
 		part := graph{namesOnly: g.namesOnly}
 		key := ""
 		if cache != nil {

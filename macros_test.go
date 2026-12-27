@@ -169,3 +169,42 @@ func TestMacroBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestMacroSites(t *testing.T) {
+	for _, def := range []struct{ path, mark, prefix string }{
+		{"unit.c", "#", ""}, {"unit.hpp", "#", ""}, {"unit.v", "`", "`"}, {"unit.sv", "`", "`"},
+	} {
+		src := strings.ReplaceAll("MARKifdef FAST\nMARKdefine ROUTE a\nMARKelse\nMARKdefine ROUTE b\nMARKendif\n", "MARK", def.mark)
+		src += "// " + def.prefix + "ROUTE\n  " + def.prefix + "ROUTE\n\"" + def.prefix + "ROUTE\"\n"
+		g := scanRequest(t, request{Action: "macros", Symbol: "ROUTE"}, file{def.path, src})
+		if len(g.Macros) != 3 || g.Macros[2].Line != 7 || g.Macros[2].Column != 3 ||
+			!g.Macros[0].Conditional || !g.Macros[1].Conditional || g.Macros[2].Origin.Status != "ambiguous" || g.Macros[2].Target != "" {
+			t.Fatalf("%s: %v", def.path, g.Macros)
+		}
+		g = scanRequest(t, request{Action: "macros", Symbol: "ROUTE", Defines: map[string]bool{"FAST": false}}, file{def.path, src})
+		if len(g.Macros) != 2 || g.Macros[0].Line != 4 || g.Macros[0].Conditional || g.Macros[1].Origin.Line != 4 || g.Macros[1].Target != "b" {
+			t.Fatalf("%s: %v", def.path, g.Macros)
+		}
+	}
+}
+
+func TestMacroSiteIncludes(t *testing.T) {
+	root := t.TempDir()
+	for p, s := range map[string]string{"alias.h": "#define RUN(x) leaf(x)\n", "app.c": "#include \"alias.h\"\nint f(){return RUN(0);}\n#undef RUN\nint h(){return RUN(0);}\n"} {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, mode := range [][]string{nil, {"-bounded"}} {
+		var out bytes.Buffer
+		args := append([]string{"-root", root}, mode...)
+		if err := cli(append(args, "macros", "RUN"), &out); err != nil {
+			t.Fatal(err)
+		}
+		text := out.String()
+		if !strings.Contains(text, "app.c:2:16 use RUN -> leaf [resolved alias.h:1]") ||
+			!strings.Contains(text, "app.c:3:1 undef RUN") || !strings.Contains(text, "use RUN [unbound]") {
+			t.Fatal(text)
+		}
+	}
+}
