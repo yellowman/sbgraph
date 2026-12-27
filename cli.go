@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const version = "1.1.0"
+const version = "1.1.1"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] query|callers|callees|impact|flow SYMBOL
 sbgraph [options] search|explore QUERY

@@ -154,6 +154,9 @@ func (g *graph) link(r request) error {
 			if n.lang != from.lang || (n.local && n.File != from.File && info.why != "pointer") {
 				return -1
 			}
+			if from.lang == verilogLang && (info.why == "instance") != (n.Kind == "module_declaration") {
+				return -1
+			}
 			if info.arity > 0 && n.arity > 0 && info.arity != n.arity {
 				return -1
 			}

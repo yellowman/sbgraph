@@ -157,9 +157,19 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 					}
 				}
 			}
-		case "checker_instantiation", "module_instantiation":
-			if lang == verilogLang {
-				target = atom(n.NamedChild(0), data)
+		case "checker_instantiation", "module_instantiation", "interface_instantiation", "program_instantiation":
+			// These forms share syntax. In a generate block the grammar can
+			// pick interface_instantiation for a parameterized module or an
+			// indexed port. Resolve the type against module definitions.
+			if lang == verilogLang && active >= 0 && !g.namesOnly {
+				id := atom(n.NamedChild(0), data)
+				// A procedural task call can parse as a checker with a
+				// missing instance name. Modules cannot occur here.
+				if kind == "checker_instantiation" && n.Parent().Type() == "statement_item" {
+					target = id
+				} else {
+					g.annotated(active, int(n.StartPoint().Row)+1, id, ref{why: "instance"})
+				}
 			}
 		case "architecture_definition":
 			name = identifier(n.ChildByFieldName("entity"), data)

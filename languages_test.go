@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -155,6 +156,44 @@ func TestStructuralLanguages(t *testing.T) {
 				t.Fatalf("%+v", g)
 			}
 		})
+	}
+}
+
+func TestVerilogGenerateInstances(t *testing.T) {
+	const source = `module top #(parameter N=2) (input wire [N-1:0] bits);
+  genvar i;
+  leaf direct(.x(bits[0]));
+  generate
+    for (i=0; i<N; i=i+1) begin : lane
+      leaf indexed(.x(bits[i]));
+      if (i == 0) begin : first
+        leaf #(.P(i)) configured(.x(bits[i]));
+      end
+    end
+  endgenerate
+  if (N > 0) leaf simple(.x(bits[0]));
+  // leaf comment(.x(bits[0]));
+  initial $display("leaf string_instance();");
+endmodule
+module other(input wire x);
+  task automatic leaf(input integer value);
+    $display("%0d", value);
+  endtask
+  always @* begin
+    case (x)
+      1'b0: leaf(x);
+      default: leaf(42);
+    endcase
+  end
+endmodule`
+	// One edge per source site, even when the loop elaborates several copies.
+	// Procedural calls bind to the task, instances to the module.
+	want := [][3]int{{1, 0, 3}, {1, 0, 6}, {1, 0, 8}, {1, 0, 12}, {2, 3, 22}, {2, 3, 23}}
+	for _, path := range []string{"top.v", "top.sv", "top.vh", "top.svh"} {
+		g := check(t, file{"leaf.v", "module leaf #(parameter P=0) (input x); endmodule"}, file{path, source})
+		if !slices.Equal(g.Edges, want) {
+			t.Errorf("%s: edges %v, want %v (nodes %+v)", path, g.Edges, want, g.Nodes)
+		}
 	}
 }
 

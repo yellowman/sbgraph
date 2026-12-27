@@ -73,7 +73,7 @@ will reparse the remaining files.
 | Python, Ruby, Perl, Ada, Fortran | Tree-sitter |
 | TypeScript and TSX, Rust, C#, PHP, Kotlin, Lua, Bash, Zig | Tree-sitter |
 | SQL | Tree-sitter functions, tables, views and references |
-| Verilog and SystemVerilog | Tree-sitter modules, instances, functions and tasks |
+| Verilog and SystemVerilog (.v, .vh, .sv, .svh) | Tree-sitter modules, instances including generate blocks, functions and tasks |
 | VHDL | Tree-sitter architectures, entity instances and subprograms |
 | Swift | Tree-sitter functions, methods, extensions and simple typed parameters |
 | Go | Go parser and AST |
@@ -144,8 +144,10 @@ and skips common comments. It follows simple address assignments and copied
 pointers. Conditional overwrites can leave a possible dependency. This is
 a local estimate. Branch merges, heap objects, shadowed variables, macros,
 language-specific literals and writes through calls can still be inaccurate.
-SQL and HDL edges can represent
-structural references. The HDL readers do not elaborate a design.
+SQL and HDL edges can represent structural references. In Verilog, an
+instance edge connects the enclosing module to a candidate module definition.
+Generate loops produce one edge per source site. Both sides of a conditional
+generate can appear. The HDL readers do not elaborate a design.
 
 ## Execution
 
