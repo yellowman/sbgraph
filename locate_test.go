@@ -1,0 +1,120 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const hierarchySource = `module leaf(input logic clk);
+ logic [7:0] busy_q;
+ always_ff @(posedge clk) busy_q <= 0;
+endmodule
+module tile(input logic clk);
+ for(genvar i=0;i<2;i++) begin : lane
+  leaf u_core(.clk(clk));
+ end
+endmodule
+module board(input logic clk);
+ tile u_tile(.clk(clk));
+endmodule
+module other(input logic clk);
+ tile u_tile(.clk(clk));
+ logic [7:0] busy_q;
+endmodule
+module unrelated;
+ leaf u_core();
+endmodule
+`
+
+func TestLocatePath(t *testing.T) {
+	for _, q := range []string{"u_tile/lane[1].u_core/busy_q_reg[7]/CE", "u_tile|lane[1]|u_core|busy_q_reg[7]|CE", "board.u_tile.lane[1].u_core.busy_q_reg[7].CE"} {
+		g := scanRequest(t, request{Action: "locate", Symbol: q, Top: "board"}, file{"design.sv", hierarchySource})
+		p := g.Location
+		if len(g.Instances) != 2 || g.Instances[0].Owner != "board" || g.Instances[1].Owner != "tile" || g.Instances[1].NameLine != 7 || g.Instances[1].Scope != "lane" || p.Ambiguous || !p.Indexed || p.Path != q || p.Pin != "CE" || p.Tail != "busy_q_reg[7]" {
+			t.Fatalf("join %+v %+v", p, g.Instances)
+		}
+		if len(g.Flow) != 2 || g.Flow[0].Line != 2 || g.Flow[1].Line != 3 || g.Flow[0].Scope != "leaf" || !slices.Equal(p.Signals, []string{"busy_q"}) {
+			t.Fatalf("crossed a module boundary %+v %+v", p, g.Flow)
+		}
+	}
+}
+
+func TestLocateAlternatives(t *testing.T) {
+	f := file{"design.sv", hierarchySource}
+	r := request{Action: "locate", Symbol: "unknown/u_tile/lane[0].u_core/busy_q_reg_rep__4/C"}
+	g := scanRequest(t, r, f)
+	if len(g.Instances) != 3 || !g.Location.Ambiguous || g.Location.Prefix != "unknown" || len(g.Flow) != 2 || g.Location.Matched != "u_tile/lane[0]/u_core" {
+		t.Fatalf("lost alternatives: %+v %+v", g.Location, g.Instances)
+	}
+	r.Top = "different"
+	g = scanRequest(t, r, f)
+	if len(g.Instances) != 0 || len(g.Flow) != 0 || g.Location.Matched != "" {
+		t.Fatal("ignored explicit root")
+	}
+	r.Top = "board"
+	r.Symbol = "u_tile/bad[0].u_core/busy_q_reg/C"
+	g = scanRequest(t, r, f)
+	if len(g.Instances) != 1 || len(g.Flow) != 0 || g.Location.Matched != "u_tile" || g.Location.Tail != "bad[0]/u_core/busy_q_reg" {
+		t.Fatal("crossed an unknown scope")
+	}
+	r.Symbol = "u_tile/lane[0].u_core/nonexistent_reg/D"
+	g = scanRequest(t, r, f)
+	if len(g.Flow) != 0 || len(g.Instances) != 2 {
+		t.Fatal("synthesized name invented a signal")
+	}
+}
+
+func TestLocateCLI(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	if err := os.Chmod(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "top.sv"), []byte(hierarchySource), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const path = "u_tile/lane[0].u_core/busy_q_reg[4]/D"
+	var prev string
+	for _, mode := range [][]string{nil, {"-bounded"}, {"-cache", cache}, {"-bounded", "-cache", cache}} {
+		args := append([]string{"-json", "-root", root, "-top", "board"}, mode...)
+		var buf bytes.Buffer
+		if err := cli(append(args, "locate", path), &buf); err != nil {
+			t.Fatal(err)
+		}
+		var g graph
+		if err := json.Unmarshal(buf.Bytes(), &g); err != nil || len(g.Flow) != 2 || len(g.Instances) != 2 || g.Location.Top != "board" {
+			t.Fatal(err, buf.String())
+		}
+		if prev != "" && prev != buf.String() {
+			t.Fatal("different cache result")
+		}
+		prev = buf.String()
+	}
+	var buf bytes.Buffer
+	if err := cli([]string{"-root", root, "-top", "board", "locate", path}, &buf); err != nil || !strings.Contains(buf.String(), "leaf.busy_q [candidate write]") {
+		t.Fatal(err, buf.String())
+	}
+	for _, p := range []string{"...", "u*", "broken[foo]", "u[1", "/", strings.Repeat("a/", 130)} {
+		if _, err := parseEndpoint(p, ""); err == nil {
+			t.Errorf("invalid path %q", p)
+		}
+	}
+}
+
+func TestLocateExternalAndDuplicate(t *testing.T) {
+	f := file{"top.v", "module top;\n fifo u_q();\nendmodule\n"}
+	r := request{Action: "locate", Symbol: "u_q/mem_reg_bram_8/CLKBWRCLK", Top: "top"}
+	g := scanRequest(t, r, f)
+	if len(g.Instances) != 1 || g.Instances[0].Type != "fifo" || g.Location.Pin != "CLKBWRCLK" || len(g.Flow) != 0 || len(g.Nodes) != 1 {
+		t.Fatalf("external: %+v", g)
+	}
+	src := "module fifo;\nwire mem;\nendmodule\n"
+	g = scanRequest(t, r, f, file{"f1.v", src}, file{"f2.v", src})
+	if !g.Location.Ambiguous || len(g.Flow) != 2 || len(g.Nodes) != 3 {
+		t.Fatalf("duplicates: %+v", g)
+	}
+}

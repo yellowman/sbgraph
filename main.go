@@ -59,6 +59,7 @@ type call struct {
 	name       string
 }
 type graph struct {
+	Location     *endpoint      `json:",omitempty"`
 	Instances    []instanceSite `json:",omitempty"`
 	SourceSHA256 map[int]string `json:",omitempty"`
 	Macros       []macroSite    `json:",omitempty"`
@@ -504,6 +505,13 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		}
 		if i == 0 {
 			req = packet.request
+			if req.Action == "locate" {
+				p, err := parseEndpoint(req.Symbol, req.Top)
+				if err != nil {
+					return err
+				}
+				g.Location = p
+			}
 			g.namesOnly = cache == nil && (req.Action == "query" || req.Action == "outline" || req.Action == "search")
 		}
 		f := packet.file
@@ -567,6 +575,11 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		}
 		if part.units[0].Excluded {
 			g.Excluded = append(g.Excluded, i)
+		}
+		if g.Location != nil {
+			if err := g.endpointSignals(i, f, req, part.Nodes); err != nil {
+				return err
+			}
 		}
 		if req.Action == "flow" {
 			text := f.Text
@@ -635,6 +648,9 @@ func main() {
 	}
 }
 func (g *graph) finish(req request) error {
+	if g.Location != nil {
+		return g.instances(g.resolveMacros(req, g.fileIndex()), "")
+	}
 	if req.Action == "instances" {
 		return g.instances(g.resolveMacros(req, g.fileIndex()), req.Symbol)
 	}

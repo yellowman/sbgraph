@@ -9,6 +9,7 @@ import (
 type request struct {
 	Limit          int
 	Action, Symbol string
+	Top            string
 	Defines        map[string]bool
 	Values         map[string]string
 	Depth          int

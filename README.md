@@ -37,6 +37,7 @@ sbgraph -D DEBUG -U TRACE -I include dependencies
 sbgraph -D CORE=fast_core -U SIM -I rtl/include callers fast_core
 sbgraph -json macros CORE
 sbgraph -json instances u_fifo
+sbgraph -json -top board locate 'u_tile/lane[1].u_core/busy_q_reg[7]/CE'
 sbgraph flow value
 ```
 
@@ -199,6 +200,30 @@ and `NameMacro` for inferred spellings. `Nodes` includes matching module
 definitions. `SourceSHA256` indexes the original input text by file number.
 Use the same revision, includes and build flags as the implementation.
 A hash of one file cannot identify an elaborated design or prove timing.
+
+### Looking up a measured path
+
+Copy a startpoint or endpoint into `locate`. The command accepts simple
+Verilog hierarchy names separated by `/`, `.` or `|`. Quote the argument
+so the shell preserves indices. Use `-top MODULE` (stream field `Top`) to
+require the chain to start at a particular module. The module name in the
+path itself is optional.
+
+- `Location.Path` preserves the input. The longest chain of matching
+  instance names, explicit generate labels and connected module types
+  wins. Equal lengths favor the chain nearest the endpoint. `Instances`
+  retains competing sites and `Location.Ambiguous` flags ties and duplicate
+  definitions. `Prefix` and `Tail` show the parts left unmatched.
+- Numeric indices are ignored during source lookup and retained in the
+  output. This cannot tell whether a particular lane was elaborated.
+- `Flow` shows candidate declarations and writes in the selected module,
+  using the literal cell name or common register, replica and memory
+  suffixes. These are module-level hints, including when part of the tail
+  still names a generate block. Check the scope and bit selections. A
+  synthesized cell can be renamed, combined, duplicated or vendor-owned.
+
+Join the result back to the original path in the tool report. Take fanout,
+placement and delay from that report. The lookup does not open a checkpoint.
 
 ## Execution
 

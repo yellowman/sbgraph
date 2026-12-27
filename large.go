@@ -109,6 +109,13 @@ func (g *graph) edgeLimit() int {
 }
 func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (graph, error) {
 	g := graph{large: true, paths: paths, namesOnly: cache == nil && (r.Action == "outline" || r.Action == "query" || r.Action == "search")}
+	if r.Action == "locate" {
+		p, err := parseEndpoint(r.Symbol, r.Top)
+		if err != nil {
+			return g, err
+		}
+		g.Location = p
+	}
 	remaining := 1 << 30
 	var pack packer
 	for i, path := range paths {
@@ -160,6 +167,11 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 		}
 		if part.units[0].Excluded {
 			g.Excluded = append(g.Excluded, i)
+		}
+		if g.Location != nil {
+			if err := g.endpointSignals(i, f, r, part.Nodes); err != nil {
+				return g, err
+			}
 		}
 		if r.Action == "flow" {
 			text := f.Text

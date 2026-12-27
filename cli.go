@@ -16,6 +16,7 @@ import (
 const version = "1.3.0"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] instances [NAME]
+sbgraph [options] [-top MODULE] locate HIERARCHY
 sbgraph [options] query|callers|callees|impact|flow|macros SYMBOL
 sbgraph [options] search|explore QUERY
 sbgraph --stream    read newline-separated JSON packets from stdin
@@ -31,6 +32,7 @@ func cli(args []string, out io.Writer) error {
 	cacheDir := fs.String("cache", "", "private cache directory")
 	stats := fs.Bool("stats", false, "report cache hits to stderr")
 	req := request{Defines: map[string]bool{}}
+	fs.StringVar(&req.Top, "top", "", "enclosing top module for locate")
 	fs.IntVar(&req.Limit, "limit", 0, "ranked result limit")
 	fs.IntVar(&req.Depth, "depth", 0, "impact depth")
 	fs.Func("D", "defined flag or identifier alias", func(v string) error {
@@ -68,6 +70,9 @@ func cli(args []string, out io.Writer) error {
 	}
 	req.Action = fs.Arg(0)
 	req.Symbol = fs.Arg(1)
+	if req.Top != "" && req.Action != "locate" {
+		return errors.New("-top applies to locate")
+	}
 	if req.Limit < 0 || req.Limit > 50 {
 		return errors.New("limit must be between 1 and 50")
 	}
@@ -75,6 +80,10 @@ func cli(args []string, out io.Writer) error {
 		return errors.New("depth must be 1 to 12")
 	}
 	switch req.Action {
+	case "locate":
+		if fs.NArg() != 2 || req.Symbol == "" {
+			return errors.New(usage)
+		}
 	case "instances":
 		if fs.NArg() > 2 || len(req.Symbol) > 1024 {
 			return errors.New(usage)
@@ -295,6 +304,32 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 	}
 	found := false
 	switch r.Action {
+	case "locate":
+		p := g.Location
+		fmt.Fprintf(out, "Path %s\n", p.Path)
+		if p.Prefix != "" {
+			fmt.Fprintf(out, "Unmatched prefix %s\n", p.Prefix)
+		}
+		if p.Matched != "" {
+			fmt.Fprintf(out, "Matched hierarchy %s\n", p.Matched)
+		}
+		if p.Tail != "" {
+			fmt.Fprintf(out, "Remaining %s\n", p.Tail)
+		}
+		if p.Ambiguous {
+			fmt.Fprintln(out, "Ambiguous source candidates")
+		}
+		for _, s := range g.Instances {
+			found = true
+			printInstance(out, paths, s)
+		}
+		for _, s := range g.Flow {
+			found = true
+			fmt.Fprintf(out, "%s:%d %s.%s [candidate %s]\n", paths[s.File], s.Line, s.Scope, s.Name, s.Kind)
+		}
+		if g.Clipped {
+			fmt.Fprintln(out, "[additional candidates omitted]")
+		}
 	case "instances":
 		for _, s := range g.Instances {
 			found = true

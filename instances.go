@@ -100,7 +100,6 @@ func (m macroIndex) instance(i int, raw instanceFact) instanceSite {
 }
 
 func (g *graph) instances(m macroIndex, symbol string) error {
-	wanted := map[string]bool{}
 	for i, u := range g.units {
 		for _, raw := range u.Instances {
 			s := m.instance(i, raw)
@@ -112,7 +111,6 @@ func (g *graph) instances(m macroIndex, symbol string) error {
 				return tooLarge
 			}
 			g.Instances = append(g.Instances, s)
-			wanted[s.Owner], wanted[s.Type] = true, true
 		}
 	}
 	slices.SortStableFunc(g.Instances, func(a, b instanceSite) int {
@@ -124,7 +122,28 @@ func (g *graph) instances(m macroIndex, symbol string) error {
 		}
 		return a.Column - b.Column
 	})
+	if g.Location != nil {
+		if err := g.locate(m); err != nil {
+			return err
+		}
+	}
+	wanted := map[string]bool{}
+	for _, s := range g.Instances {
+		wanted[s.Owner], wanted[s.Type] = true, true
+	}
+	for _, s := range g.Flow {
+		wanted[s.Scope] = true
+	}
 	g.Nodes = slices.DeleteFunc(g.Nodes, func(n node) bool { return n.Kind != "module_declaration" || !wanted[n.Name] })
+	if g.Location != nil {
+		seen := map[string]bool{}
+		for _, n := range g.Nodes {
+			if seen[n.Name] {
+				g.Location.Ambiguous = true
+			}
+			seen[n.Name] = true
+		}
+	}
 	g.SourceSHA256 = map[int]string{}
 	for _, n := range g.Nodes {
 		g.SourceSHA256[n.File] = g.units[n.File].Digest
