@@ -28,7 +28,7 @@ var ramPin = regexp.MustCompile(`^(?:(?:DINADIN|DINBDIN|DINPADINP|DINPBDINP|DOUT
 // These short port names can also be instance arrays. Require a matching
 // primitive cell spelling immediately before the final component.
 var (
-	lutRAMCell      = regexp.MustCompile(`^(?:RAM[A-H]|RAM[DS]32)$`)
+	lutRAMCell      = regexp.MustCompile(`^(?:RAM[A-H](?:_D1)?|RAM[DS]32)$`)
 	lutRAMAddress   = regexp.MustCompile(`^[RW]?ADR[0-4]$`)
 	ultraRAMCell    = regexp.MustCompile(`(?:_reg_uram_[0-9]+|^URAM288(?:_BASE)?)$`)
 	ultraRAMAddress = regexp.MustCompile(`^ADDR_[AB](?:\[[0-9]+\])?$`)

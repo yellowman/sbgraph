@@ -250,6 +250,8 @@ func TestVivadoPrimitivePins(t *testing.T) {
 	f := file{"mem.sv", "module top;\n logic [7:0] mem;\n initial mem = 0;\nendmodule\n"}
 	for _, tc := range []struct{ cell, pin string }{
 		{"RAMA", "WADR0"}, {"RAMH", "ADR0"}, {"RAMB", "RADR4"},
+		{"RAMA_D1", "WADR0"}, {"RAMB_D1", "WADR0"}, {"RAMC_D1", "WADR0"}, {"RAMD_D1", "WADR0"},
+		{"RAME_D1", "WADR0"}, {"RAMF_D1", "WADR0"}, {"RAMG_D1", "WADR0"}, {"RAMH_D1", "ADR0"},
 		{"mem_reg_uram_8", "ADDR_A[0]"}, {"mem_reg_uram_8", "ADDR_B[22]"},
 		{"mul/DSP_A_B_DATA_INST", "CEB2"},
 		{"offset_reg/DSP_A_B_DATA_INST", "A[13]"},
@@ -265,7 +267,10 @@ func TestVivadoPrimitivePins(t *testing.T) {
 			t.Errorf("%s: %+v", path, g.Flow)
 		}
 	}
-	for _, path := range []string{"tile/A[13]", "tile/B[0]", "tile/CEB2", "RAMA/WADR0/u", "RAMA/WADR0[1]", "RAMH/ADR5", "DSP_A_B_DATA_INST/A[1][0]", "DSP_A_B_DATA_INST/B[0]/core", "other_DSP_A_B_DATA_INST/A[13]", "tile/ADDR_A[0]", "tile/ADR0", "mem_reg_uram_8/ADDR_A[0][1]"} {
+	for _, path := range []string{
+		"RAMA_D2/WADR0", "RAMH_D10/ADR0", "RAMI_D1/WADR0", "RAMD32_D1/WADR0",
+		"tile/A[13]", "tile/B[0]", "tile/CEB2", "RAMA/WADR0/u", "RAMA/WADR0[1]", "RAMH/ADR5", "DSP_A_B_DATA_INST/A[1][0]", "DSP_A_B_DATA_INST/B[0]/core", "other_DSP_A_B_DATA_INST/A[13]", "tile/ADDR_A[0]", "tile/ADR0", "mem_reg_uram_8/ADDR_A[0][1]",
+	} {
 		p, err := parseEndpoint(path, "")
 		if err != nil || p.Pin != "" {
 			t.Errorf("misread hierarchy %q: %+v %v", path, p, err)
