@@ -11,6 +11,23 @@ import (
 	ts "github.com/alexaandru/go-tree-sitter-bare"
 )
 
+// Remember property definitions even for object literals with no class owner.
+func jsMethod(n ts.Node) bool {
+	switch n.Type() {
+	case "method_definition":
+		return true
+	case "function_expression", "arrow_function", "generator_function":
+		parent := n.Parent()
+		switch parent.Type() {
+		case "pair", "field_definition", "public_field_definition":
+			return true
+		case "assignment_expression":
+			return parent.ChildByFieldName("left").Type() == "member_expression"
+		}
+	}
+	return false
+}
+
 // Unknown types cannot break ties. Prefer an exact argument list over an
 // arity-only candidate without rejecting conversions we cannot model.
 func callShape(list ts.Node, lang family, params bool, env *scope, data []byte) (int, string) {
@@ -26,6 +43,16 @@ func callShape(list ts.Node, lang family, params bool, env *scope, data []byte) 
 	arity := 1
 	var kinds []string
 	for i, n := range syntaxChildren(list) {
+		if lang == native {
+			switch n.Type() {
+			case "optional_parameter_declaration", "variadic_parameter_declaration", "parameter_pack_expansion":
+				return 0, ""
+			case "parameter_declaration":
+				if atom(n, data) == "void" {
+					continue
+				}
+			}
+		}
 		if params && n.Type() == "spread_parameter" {
 			return 0, ""
 		}
@@ -62,6 +89,14 @@ func callShape(list ts.Node, lang family, params bool, env *scope, data []byte) 
 		}
 		if typ != "" {
 			kinds = append(kinds, strings.TrimPrefix(typ, "java.lang."))
+		}
+	}
+	// A C-style ellipsis is anonymous in the C++ grammar.
+	if lang == native && params {
+		for i, count := uint32(0), list.ChildCount(); i < count; i++ {
+			if list.Child(i).Type() == "..." {
+				return 0, ""
+			}
 		}
 	}
 	if len(kinds) != arity-1 {

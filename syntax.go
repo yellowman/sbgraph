@@ -128,6 +128,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			return exceeded("syntax_depth", depth, maxSyntaxDepth).at("", int(n.StartPoint().Row)+1)
 		}
 		var name, target string
+		var nativeArity int
 		local := false
 		kind := n.Type()
 		if !g.namesOnly {
@@ -165,6 +166,9 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			decl := n.ChildByFieldName("declarator")
 			name = identifier(decl, data)
 			for j := 0; j < 16 && !decl.IsNull(); j++ {
+				if decl.Type() == "function_declarator" && lang == native {
+					nativeArity, _ = callShape(decl.ChildByFieldName("parameters"), lang, true, env, data)
+				}
 				if decl.Type() == "qualified_identifier" {
 					owner = identifier(decl.ChildByFieldName("scope"), data)
 					break
@@ -317,6 +321,12 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 				}
 			}
 			g.Nodes = append(g.Nodes, node{File: index, begin: int(n.StartByte()), stop: int(n.EndByte()), Line: int(n.StartPoint().Row) + 1, End: int(n.EndPoint().Row) + 1, Name: name, local: local, lang: lang, Owner: owner})
+			if lang == native {
+				g.Nodes[active].arity = nativeArity
+			}
+			if lang == javascript && jsMethod(n) {
+				g.Nodes[active].Kind = "method"
+			}
 			if lang == sqlLang || lang == verilogLang || lang == vhdlLang {
 				g.Nodes[active].Kind = kind
 			}
@@ -339,7 +349,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			if lang == python || lang == javascript {
 				env.arguments(g, n, lang, target, data)
 			}
-			if lang == java || lang == cSharpLang {
+			if lang == java || lang == cSharpLang || lang == native {
 				info.arity, info.signature = callShape(n.ChildByFieldName("arguments"), lang, false, env, data)
 			}
 			g.annotated(active, int(n.StartPoint().Row)+1, target, info)

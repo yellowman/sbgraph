@@ -17,7 +17,7 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.3.6"
+const version = "1.3.7"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY

@@ -98,6 +98,11 @@ func module(path string) string {
 	return strings.TrimSuffix(path, filepath.Ext(path))
 }
 
+func (g *graph) matchesModule(from, to int, mod string) bool {
+	return g.modules[to] == mod || strings.HasSuffix(g.modules[to], "/"+mod) ||
+		filepath.Join(filepath.Dir(g.paths[from]), mod) == g.modules[to]
+}
+
 func (g *graph) link(r request) error {
 	pkg, interfaces, concrete := g.methodSets()
 	// Follow an unambiguous base across files, preferring local declarations.
@@ -114,11 +119,11 @@ func (g *graph) link(r request) error {
 			}
 		}
 	}
-	constructors := map[string]bool{}
+	constructors := map[string][]int{}
 	byName := make(map[string][]int, len(g.Nodes))
 	for id, n := range g.Nodes {
 		if n.lang == python && n.Name == "__init__" {
-			constructors[n.Owner] = true
+			constructors[n.Owner] = append(constructors[n.Owner], id)
 		}
 		k := key(n.lang, n.Name)
 		byName[k] = append(byName[k], id)
@@ -127,19 +132,32 @@ func (g *graph) link(r request) error {
 	for pos, c := range g.calls {
 		from := g.Nodes[c.from]
 		info := g.refs[pos]
-		if from.lang == python && info.owner == "" && constructors[c.name] {
-			info.owner = c.name
-			info.why = "constructor"
-			c.name = "__init__"
+		ids := byName[key(from.lang, c.name)]
+		// A class in an unrelated module must never rewrite a function call.
+		// Keep the original spelling for callers and restrict __init__ to
+		// the same module or the one named by an explicit import.
+		if from.lang == python && info.owner == "" && info.why != "member" {
+			candidates := constructors[c.name]
+			budget -= len(candidates)
+			if budget < 0 {
+				return exceeded("link_comparisons", g.edgeLimit()*8-budget, g.edgeLimit()*8).at(g.paths[from.File], c.line)
+			}
+			for _, id := range candidates {
+				file := g.Nodes[id].File
+				if info.module == "" && file == from.File || info.module != "" && g.matchesModule(from.File, file, info.module) {
+					ids = candidates
+					info.owner, info.why = c.name, "constructor"
+					break
+				}
+			}
 		}
-		if r.Action == "callers" && !(info.why == "constructor" && info.owner == r.Symbol) && key(from.lang, c.name) != key(from.lang, r.Symbol) {
+		if r.Action == "callers" && !(info.why == "constructor" && r.Symbol == "__init__") && key(from.lang, c.name) != key(from.lang, r.Symbol) {
 			continue
 		}
 		if r.Action == "callees" && !(from.lang == python && from.Name == "__init__" && from.Owner == r.Symbol) && key(from.lang, from.Name) != key(from.lang, r.Symbol) {
 			continue
 		}
 
-		ids := byName[key(from.lang, c.name)]
 		budget -= len(ids)
 		if budget < 0 {
 			return exceeded("link_comparisons", g.edgeLimit()*8-budget, g.edgeLimit()*8).at(g.paths[from.File], c.line)
@@ -149,7 +167,7 @@ func (g *graph) link(r request) error {
 			required = interfaces[ownerKey{pkg[from.File], info.owner}]
 		}
 		best, count := -1, 0
-		rank := func(n node) int {
+		scopeRank := func(n node) int {
 			if n.lang == native && from.File != n.File && info.why != "pointer" && strings.HasSuffix(g.paths[n.File], ".h") && len(g.units[from.File].visible) > 0 && !g.units[from.File].visible[n.File] {
 				return -1
 			}
@@ -159,7 +177,20 @@ func (g *graph) link(r request) error {
 			if from.lang == verilogLang && strings.HasPrefix(info.why, "instance") != (n.Kind == "module_declaration") {
 				return -1
 			}
-			if info.arity > 0 && n.arity > 0 && info.arity != n.arity {
+			if info.why == "constructor" && info.module == "" && n.File != from.File {
+				return -1
+			}
+			if from.lang == javascript && info.why == "" && n.Kind == "method" {
+				return -1
+			}
+			if from.lang == javascript && info.why == "member" {
+				// A property lookup cannot dispatch to a free function by name.
+				if n.Kind != "method" {
+					return -1
+				}
+				return 10
+			}
+			if from.lang != native && info.arity > 0 && n.arity > 0 && info.arity != n.arity {
 				return -1
 			}
 			if required != nil {
@@ -192,7 +223,7 @@ func (g *graph) link(r request) error {
 				}
 				return -1
 			}
-			if info.module != "" && info.module != g.modules[n.File] && !strings.HasSuffix(g.modules[n.File], "/"+info.module) && filepath.Join(filepath.Dir(g.paths[from.File]), info.module) != g.modules[n.File] {
+			if info.module != "" && !g.matchesModule(from.File, n.File, info.module) {
 				return -1
 			}
 			if info.owner != "" && info.owner == n.Owner {
@@ -214,6 +245,20 @@ func (g *graph) link(r request) error {
 				return 20 + bonus
 			}
 			return 10 + bonus
+		}
+		// A separate C++ declaration can supply defaults. Prefer an
+		// arity-compatible overload within a scope without throwing away
+		// a sole definition whose declaration we may not have seen.
+		rank := func(n node) int {
+			score := scopeRank(n)
+			if score < 0 || from.lang != native {
+				return score
+			}
+			score *= 2
+			if info.arity > 0 && n.arity > 0 && info.arity != n.arity {
+				score--
+			}
+			return score
 		}
 		for _, id := range ids {
 			score := rank(g.Nodes[id])

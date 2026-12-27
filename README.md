@@ -202,6 +202,11 @@ definition body and sets `Clipped` if more than 1,000 sites match.
 
 Use the evidence label on each edge. A file-local target or an included
 definition has scope evidence. Matching arity narrows Java and C# overloads.
+C++ prefers overloads with compatible argument counts within the same
+scope. Defaults, variadic parameters and equal counts can leave ties.
+Python constructor lookup uses the calling file or an explicit import.
+For JavaScript and TypeScript, an unknown receiver can match a single
+method or function-valued property with an `uncertain` label.
 Receiver, constructor, callback and macro labels describe inferences. A
 by-name match alone has no type guarantee. Ambiguous targets, unverified
 headers and unknown receivers deserve a source check.
