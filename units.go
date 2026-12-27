@@ -8,21 +8,20 @@ import (
 )
 
 type unit struct {
-	Package                  string                       `json:",omitempty"`
-	Interfaces               map[string]map[string]string `json:",omitempty"`
-	Excluded                 bool                         `json:",omitempty"`
-	Imports                  []string
-	Macros, Parents, Returns map[string]string
-	visible                  map[int]bool
+	Package          string                       `json:",omitempty"`
+	Interfaces       map[string]map[string]string `json:",omitempty"`
+	Excluded         bool                         `json:",omitempty"`
+	Imports          []string
+	Parents, Returns map[string]string
+	Macros           map[string][]macroDef `json:",omitempty"`
+	Includes         []includeSite         `json:",omitempty"`
+	headers          []header
+	visible          map[int]bool
 }
 
-var include = regexp.MustCompile(`^#\s*include\s*["<]([^">]+)`)
-var macro = regexp.MustCompile(`^#\s*define\s+(\w+)(?:\([^)]*\))?\s+(\w+)\s*(?:\(|$)`)
 var imported = regexp.MustCompile(`^(?:from\s+|import\s+(?:.*?\s+from\s+)?|use\s+|require\s*\(?)["']?([./\w:-]+)`)
 var parentType = regexp.MustCompile(`^class\s+(\w+)(?:\s*\(\s*|\s+extends\s+)(\w+)`)
 var returns = regexp.MustCompile(`^def\s+(\w+)\([^)]*\)\s*->\s*(\w+)`)
-var defined = regexp.MustCompile(`^#\s*if\s+(!?)\s*defined\s*\(\s*(\w+)\s*\)\s*$`)
-var condition = regexp.MustCompile(`^#\s*(ifdef|ifndef)\s+(\w+)\s*$`)
 
 func put(m *map[string]string, k, v string) {
 	if *m == nil {
@@ -31,13 +30,12 @@ func put(m *map[string]string, k, v string) {
 	(*m)[k] = v
 }
 
-// Only reduce explicit simple conditions. Unknown conditions keep both arms.
-func (u *unit) scan(ext, text string, flags map[string]bool) string {
-	type arm struct{ outer, known, take bool }
-	var stack []arm
-	enabled := true
-	var b strings.Builder
-	filter := len(flags) > 0 && (ext == ".c" || ext == ".h" || ext == ".cu" || ext == ".cuh" || ext == ".metal" || ext == ".cpp" || ext == ".cc" || ext == ".hpp" || ext == ".cxx" || ext == ".hxx" || ext == ".hh" || ext == ".s")
+func (u *unit) scan(ext, text string, r request) string {
+	text = u.preprocess(ext, text, r)
+	flags := r.Defines
+	if directiveMark(ext) != 0 && ext != ".s" {
+		return text
+	}
 	for raw := range strings.SplitAfterSeq(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if ext == ".go" && len(flags) > 0 && constraint.IsGoBuild(line) {
@@ -50,59 +48,13 @@ func (u *unit) scan(ext, text string, flags map[string]bool) string {
 				}
 			}
 		}
-		if filter && strings.HasPrefix(line, "#") {
-			if strings.HasPrefix(line, "#if") {
-				a := arm{outer: enabled, take: true}
-				if m := defined.FindStringSubmatch(line); m != nil {
-					if v, ok := flags[m[2]]; ok {
-						a.known = true
-						a.take = v == (m[1] == "")
-					}
-				} else if m := condition.FindStringSubmatch(line); m != nil {
-					if v, ok := flags[m[2]]; ok {
-						a.known = true
-						a.take = v == (m[1] == "ifdef")
-					}
-				}
-				stack = append(stack, a)
-				enabled = enabled && a.take
-			} else if l := len(stack); l > 0 {
-				a := &stack[l-1]
-				switch {
-				case strings.HasPrefix(line, "#endif"):
-					enabled = a.outer
-					stack = stack[:l-1]
-				case strings.HasPrefix(line, "#else"):
-					enabled = a.outer && (!a.known || !a.take)
-				case strings.HasPrefix(line, "#elif"):
-					enabled = a.outer && (!a.known || !a.take)
-				}
-			}
-		}
-		// Replace condition directives as well as disabled code with blank
-		// lines so C++ syntax trees retain their original source locations.
-		if filter && (strings.HasPrefix(line, "#if") || strings.HasPrefix(line, "#else") || strings.HasPrefix(line, "#elif") || strings.HasPrefix(line, "#endif")) {
-			b.WriteByte('\n')
-			continue
-		}
-		if !enabled {
-			b.WriteByte('\n')
-			continue
-		}
-		if filter {
-			b.WriteString(raw)
-		}
 		if len(line) > 4096 || line == "" {
 			continue
 		}
 		if len(u.Imports) > 4096 {
 			continue
 		}
-		if m := include.FindStringSubmatch(line); m != nil {
-			u.Imports = append(u.Imports, strings.Clone(m[1]))
-		} else if m := macro.FindStringSubmatch(line); m != nil {
-			put(&u.Macros, strings.Clone(m[1]), strings.Clone(m[2]))
-		} else if m := imported.FindStringSubmatch(line); m != nil {
+		if m := imported.FindStringSubmatch(line); m != nil {
 			v := m[1]
 			if ext == ".py" || ext == ".java" {
 				v = strings.ReplaceAll(v, ".", "/")
@@ -115,9 +67,6 @@ func (u *unit) scan(ext, text string, flags map[string]bool) string {
 				put(&u.Returns, m[1], m[2])
 			}
 		}
-	}
-	if filter {
-		return b.String()
 	}
 	return text
 }
@@ -151,20 +100,24 @@ func (g *graph) dependency(index map[string][]int, from int, dep string, dirs []
 	match(dep, true, true)
 }
 
-func (g *graph) prepare(r request) {
+func (g *graph) fileIndex() map[string][]int {
 	index := map[string][]int{}
-	macros := map[string][]int{}
 	for i, path := range g.paths {
 		a, b := filepath.Base(path), filepath.Base(g.modules[i])
 		index[a] = append(index[a], i)
 		if a != b {
 			index[b] = append(index[b], i)
 		}
-		for k := range g.units[i].Macros {
-			macros[k] = append(macros[k], i)
-		}
 	}
+	return index
+}
 
+func (g *graph) prepare(r request) {
+	index := g.fileIndex()
+	g.resolveMacros(r, index)
+	if g.namesOnly || r.Action == "query" || r.Action == "outline" || r.Action == "search" {
+		return
+	}
 	for i, u := range g.units {
 		seen := map[int]bool{}
 		for _, dep := range u.Imports {
@@ -191,9 +144,7 @@ func (g *graph) prepare(r request) {
 		if len(u.visible) == 0 {
 			continue
 		}
-		switch strings.ToLower(filepath.Ext(g.paths[i])) {
-		case ".c", ".h", ".cc", ".cu", ".cuh", ".metal", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".s":
-		default:
+		if directiveMark(strings.ToLower(filepath.Ext(g.paths[i]))) != '#' {
 			continue
 		}
 		todo := make([]int, 0, len(u.visible))
@@ -207,38 +158,6 @@ func (g *graph) prepare(r request) {
 					todo = append(todo, j)
 				}
 			}
-		}
-	}
-	for i, c := range g.calls {
-		from := g.Nodes[c.from]
-		if from.lang != native || g.refs[i].why != "" {
-			continue
-		}
-		u := g.units[from.File]
-		for range 12 {
-			next := u.Macros[g.calls[i].name]
-			if next == "" {
-				for _, j := range macros[g.calls[i].name] {
-					if !u.visible[j] {
-						continue
-					}
-					if v := g.units[j].Macros[g.calls[i].name]; v != "" {
-						if next != "" && next != v {
-							next = ""
-							break
-						}
-						next = v
-					}
-				}
-			}
-			if next == "" || next == g.calls[i].name {
-				break
-			}
-			g.calls[i].name = next
-			if g.refs == nil {
-				g.refs = map[int]ref{}
-			}
-			g.refs[i] = ref{why: "macro:" + c.name}
 		}
 	}
 }

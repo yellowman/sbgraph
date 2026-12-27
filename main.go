@@ -46,6 +46,7 @@ type node struct {
 	Signature       string `json:",omitempty"`
 	File, Line, End int
 	Name            string
+	Macro           *macroRef `json:",omitempty"`
 	arity           int
 	local           bool
 	lang            family
@@ -418,8 +419,8 @@ func (g *graph) parse(f file, req request) error {
 	first := len(g.Nodes)
 	ext := strings.ToLower(filepath.Ext(f.Path))
 	u := unit{}
-	if !g.namesOnly || len(req.Defines) > 0 {
-		f.Text = u.scan(ext, f.Text, req.Defines)
+	if !g.namesOnly || len(req.Defines) > 0 || directiveMark(ext) != 0 {
+		f.Text = u.scan(ext, f.Text, req)
 	}
 	g.units = append(g.units, u)
 	if u.Excluded {
@@ -555,9 +556,9 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		}
 		if req.Action == "flow" {
 			text := f.Text
-			if len(req.Defines) > 0 {
+			if len(req.Defines) > 0 || directiveMark(strings.ToLower(filepath.Ext(f.Path))) != 0 {
 				var u unit
-				text = u.scan(strings.ToLower(filepath.Ext(f.Path)), text, req.Defines)
+				text = u.scan(strings.ToLower(filepath.Ext(f.Path)), text, req)
 			}
 			if err := g.trace(i, text, req.Symbol, part.Nodes); err != nil {
 				return err
@@ -620,8 +621,11 @@ func main() {
 	}
 }
 func (g *graph) finish(req request) error {
-	if !g.namesOnly && req.Action != "flow" && req.Action != "query" && req.Action != "outline" && req.Action != "search" {
-		g.prepare(req)
+	if req.Action == "flow" {
+		return nil
+	}
+	g.prepare(req)
+	if !g.namesOnly && req.Action != "query" && req.Action != "outline" && req.Action != "search" {
 		if err := g.expandBindings(); err != nil {
 			return err
 		}

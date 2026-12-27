@@ -10,6 +10,7 @@ type request struct {
 	Limit          int
 	Action, Symbol string
 	Defines        map[string]bool
+	Values         map[string]string
 	Depth          int
 	IncludePaths   []string
 }
@@ -154,7 +155,7 @@ func (g *graph) link(r request) error {
 			if n.lang != from.lang || (n.local && n.File != from.File && info.why != "pointer") {
 				return -1
 			}
-			if from.lang == verilogLang && (info.why == "instance" || info.why == recoveredInstance) != (n.Kind == "module_declaration") {
+			if from.lang == verilogLang && strings.HasPrefix(info.why, "instance") != (n.Kind == "module_declaration") {
 				return -1
 			}
 			if info.arity > 0 && n.arity > 0 && info.arity != n.arity {

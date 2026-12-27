@@ -10,6 +10,9 @@ import (
 // Large trees need only one input unit in memory at a time for definition
 // lookups. Retain matching locations, never link a partial graph.
 func definitions(root *os.Root, paths []string, r request) (graph, error) {
+	if len(r.Values) > 0 {
+		return directoryGraph(root, paths, r, nil)
+	}
 	g := graph{paths: paths, namesOnly: true}
 	remaining := 1 << 30
 	query := strings.ReplaceAll(strings.TrimSpace(r.Symbol), "::", ".")
@@ -54,6 +57,15 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 		if part.units[0].Excluded {
 			g.Excluded = append(g.Excluded, i)
 		}
+		// The spelling of a generated name may occur only in a header.
+		// Rebuild with include context if this lookup could depend on it.
+		for name, defs := range part.units[0].Macros {
+			for _, d := range defs {
+				if d.Target != "" && (name == r.Symbol || d.Target == r.Symbol || r.Action == "search" && score(node{Name: d.Target}, path, query, tokens) > 0) {
+					return directoryGraph(root, paths, r, nil)
+				}
+			}
+		}
 		for _, n := range part.Nodes {
 			if r.Action == "search" {
 				if score(n, path, query, tokens) == 0 {
@@ -96,7 +108,7 @@ func (g *graph) edgeLimit() int {
 	return maxEdges
 }
 func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (graph, error) {
-	g := graph{large: true, paths: paths, namesOnly: cache == nil && r.Action == "outline"}
+	g := graph{large: true, paths: paths, namesOnly: cache == nil && (r.Action == "outline" || r.Action == "query" || r.Action == "search")}
 	remaining := 1 << 30
 	var pack packer
 	for i, path := range paths {
@@ -147,9 +159,9 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 		}
 		if r.Action == "flow" {
 			text := f.Text
-			if len(r.Defines) > 0 {
+			if len(r.Defines) > 0 || directiveMark(strings.ToLower(filepath.Ext(f.Path))) != 0 {
 				var u unit
-				text = u.scan(strings.ToLower(filepath.Ext(path)), text, r.Defines)
+				text = u.scan(strings.ToLower(filepath.Ext(path)), text, r)
 			}
 			if err := g.trace(i, text, r.Symbol, part.Nodes); err != nil {
 				return g, err

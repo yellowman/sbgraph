@@ -187,6 +187,9 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 					for i := uint32(0); i < header.NamedChildCount(); i++ {
 						if c := header.NamedChild(i); c.Type() == "simple_identifier" {
 							name = identifier(c, data)
+							if c.StartByte() > 0 && data[c.StartByte()-1] == '`' && name != "" {
+								name = "`" + name
+							}
 							if moduleIDs != nil && name != "" {
 								// Leading attributes can start on another line.
 								moduleIDs[int(c.StartByte())] = len(g.Nodes)

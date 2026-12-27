@@ -34,6 +34,7 @@ sbgraph callers parse
 sbgraph -json callees main
 sbgraph -depth 8 impact parse
 sbgraph -D DEBUG -U TRACE -I include dependencies
+sbgraph -D CORE=fast_core -U SIM -I rtl/include callers fast_core
 sbgraph flow value
 ```
 
@@ -113,7 +114,8 @@ Pass `--stream` to read one JSON object per line. Each object has `Path`
 and `Text`. Put `Action`, `Symbol` and any options on the first object.
 The result uses the input order for file indices. Sourcebook's tool arguments
 below correspond to stream fields `Defines` (map from name to boolean),
-`Depth` and `IncludePaths`.
+`Depth` and `IncludePaths`. For a command-line alias like `-D CORE=fast_core`,
+send `"Defines":{"CORE":true},"Values":{"CORE":"fast_core"}`.
 
 ## Questions
 
@@ -126,11 +128,23 @@ below correspond to stream fields `Defines` (map from name to boolean),
 | `{"action":"impact","symbol":"save","depth":8}` | Direct and indirect callers, with cycle detection |
 | `{"action":"callees","symbol":"init","defines":["DEBUG","!TRACE"],"include_paths":["include"]}` | Candidates with explicit build choices |
 
-By default the index considers all branches. Simple C `#ifdef`, `#ifndef`,
-`#if defined(NAME)` and Go `//go:build` conditions use supplied flags.
-Unknown conditions keep both alternatives. Include paths are relative labels
-in the input. No compiler, build script or workspace command runs. Quoted
-source and supplementary text searches can still show inactive lines.
+Simple C and Verilog preprocessor conditions use explicit `-D` and `-U`
+choices and preceding file-local definitions. The reader recognizes
+ifdef, ifndef, elsif, else, simple C defined tests and 0/1 conditions.
+Unknown branches remain visible. A name defined under an unknown condition
+is ambiguous. Go build tags also use the supplied flags. Include paths
+are relative labels within the input. No compiler or project code runs.
+Quoted source can still show inactive lines.
+
+The index follows identifier aliases and simple C forwarding macros at
+their use lines, including earlier includes and undef directives. Verilog
+aliases require a backtick. Generated definitions retain the spelling and
+first definition location in `Macro` (`File` -1 for flags or unknown
+locations). Edge hints label macro calls and instances. Alias chains stop
+at 12 steps. Includes are bounded to 32 levels and 512 visits per lookup.
+Each file is scanned independently. Header-defined branch conditions,
+token pasting, arbitrary argument substitution and macros that emit whole
+declarations can require a compiler or an HDL preprocessor.
 
 Use the evidence label on each edge. A file-local target or an included
 definition has scope evidence. Matching arity narrows Java and C# overloads.

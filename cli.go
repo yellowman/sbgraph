@@ -13,12 +13,12 @@ import (
 	"strings"
 )
 
-const version = "1.1.1"
+const version = "1.2.0"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] query|callers|callees|impact|flow SYMBOL
 sbgraph [options] search|explore QUERY
 sbgraph --stream    read newline-separated JSON packets from stdin
-Options: -root DIR  -bounded  -json  -cache DIR  -stats  -limit N  -depth 1..12  -D NAME  -U NAME  -I DIR  -version`
+Options: -root DIR  -bounded  -json  -cache DIR  -stats  -limit N  -depth 1..12  -D NAME[=VALUE]  -U NAME  -I DIR  -version`
 
 func cli(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("sbgraph", flag.ContinueOnError)
@@ -32,8 +32,22 @@ func cli(args []string, out io.Writer) error {
 	req := request{Defines: map[string]bool{}}
 	fs.IntVar(&req.Limit, "limit", 0, "ranked result limit")
 	fs.IntVar(&req.Depth, "depth", 0, "impact depth")
-	fs.Func("D", "defined flag", func(v string) error { req.Defines[v] = true; return nil })
-	fs.Func("U", "undefined flag", func(v string) error { req.Defines[v] = false; return nil })
+	fs.Func("D", "defined flag or identifier alias", func(v string) error {
+		name, value, has := strings.Cut(v, "=")
+		if has && (!simpleName(name) || value != "0" && value != "1" && !simpleName(value)) {
+			return errors.New("expected NAME or NAME=identifier, NAME=0 or NAME=1")
+		}
+		req.Defines[name] = true
+		delete(req.Values, name)
+		if has {
+			if req.Values == nil {
+				req.Values = map[string]string{}
+			}
+			req.Values[name] = value
+		}
+		return nil
+	})
+	fs.Func("U", "undefined flag", func(v string) error { req.Defines[v] = false; delete(req.Values, v); return nil })
 	fs.Func("I", "include directory", func(v string) error {
 		if !filepath.IsLocal(v) || len(req.IncludePaths) >= 16 {
 			return errors.New("expected up to 16 local include paths")

@@ -26,7 +26,7 @@ func instanceType(words [5]verilogToken) (verilogToken, bool) {
 	return typ, typ.kind == scanner.Ident
 }
 
-func skipVerilogDefine(s *scanner.Scanner) {
+func skipDirective(s *scanner.Scanner) {
 	var prev rune
 	for c := s.Next(); c != scanner.EOF; c = s.Next() {
 		if c == '\n' && prev != '\\' {
@@ -64,13 +64,17 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 	var branches []int
 	var words [5]verilogToken
 	for tok := s.Scan(); tok != scanner.EOF; tok = s.Scan() {
+		word := s.TokenText()
 		if tok == '`' {
 			// Macro bodies can contain whole declarations. Leave branches
 			// available for indexing without expanding a directive.
-			s.Scan()
+			if s.Scan() != scanner.Ident {
+				continue
+			}
+			word = ""
 			switch directive := s.TokenText(); directive {
 			case "define":
-				skipVerilogDefine(&s)
+				skipDirective(&s)
 			case "ifdef", "ifndef":
 				branches = append(branches, depth)
 				s.Scan()
@@ -91,8 +95,12 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 				}
 			case "undef", "include":
 				s.Scan()
+			default:
+				tok, word = scanner.Ident, "`"+s.TokenText()
 			}
-			continue
+			if word == "" {
+				continue
+			}
 		}
 		if tok == '\\' {
 			// An escaped identifier may contain keywords and delimiters.
@@ -101,7 +109,6 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 			}
 			continue
 		}
-		word := s.TokenText()
 		if word == "module" || word == "macromodule" {
 			mod = node{File: index, lang: verilogLang, Kind: "module_declaration", Line: s.Line, begin: s.Offset}
 			instances = instances[:0]
@@ -110,8 +117,15 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 			if t == scanner.Ident && (s.TokenText() == "automatic" || s.TokenText() == "static") {
 				t = s.Scan()
 			}
+			macro := t == '`'
+			if macro {
+				t = s.Scan()
+			}
 			if t == scanner.Ident && len(s.TokenText()) <= 256 {
 				mod.Name = s.TokenText()
+				if macro {
+					mod.Name = "`" + mod.Name
+				}
 				nameOffset = s.Offset
 			}
 			continue
