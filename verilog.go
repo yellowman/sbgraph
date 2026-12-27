@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"text/scanner"
 )
@@ -8,9 +9,9 @@ import (
 const recoveredInstance = "instance (recovered)"
 
 type verilogToken struct {
-	kind rune
-	name string
-	line int
+	kind         rune
+	name         string
+	line, column int
 }
 
 // Lists are represented by their opening delimiter. The fixed suffix
@@ -23,7 +24,19 @@ func instanceType(words [5]verilogToken) (verilogToken, bool) {
 	if words[1].kind == '#' && words[2].kind == '(' {
 		typ = words[0]
 	}
-	return typ, typ.kind == scanner.Ident
+	return typ, typ.kind == scanner.Ident && candidateType(typ.name)
+}
+
+// A damaged tree can read "end task_name();" as a complete checker.
+func candidateType(name string) bool {
+	switch name {
+	case "", "begin", "end", "else", "initial", "return", "assign",
+		"always", "always_comb", "always_ff", "always_latch", "final",
+		"disable", "wait", "repeat", "assert", "assume", "cover", "void",
+		"fork", "join", "join_none", "join_any", "do", "endcase", "endtask", "endfunction":
+		return false
+	}
+	return true
 }
 
 func skipDirective(s *scanner.Scanner) {
@@ -43,6 +56,13 @@ func skipDirective(s *scanner.Scanner) {
 // On such trees supplement the parser with explicit, closed module ranges
 // and named instance statements. Never treat an isolated call as an instance.
 func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) error {
+	u := &g.units[index]
+	unnamed := map[[2]int]int{}
+	for i, s := range u.Instances {
+		if s.Scope == "" {
+			unnamed[[2]int{s.NameLine, s.Column}] = i
+		}
+	}
 	seen := map[call]int{}
 	for i, c := range g.calls {
 		if g.refs[i].why == "instance" {
@@ -58,13 +78,26 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		return r == '_' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || i > 0 && (r == '$' || '0' <= r && r <= '9')
 	}
 	var mod node
-	var instances []verilogToken
+	type item struct {
+		instanceFact
+		additional bool
+	}
+	var instances []item
+	var previous verilogToken
 	var header, skip bool
 	var depth, nameOffset int
-	var branches []int
+	type position struct {
+		depth  int
+		blocks []int
+		scope  string
+	}
+	var blocks []int
+	var scope string
+	var branches []position
 	var words [5]verilogToken
 	for tok := s.Scan(); tok != scanner.EOF; tok = s.Scan() {
 		word := s.TokenText()
+		column := s.Column
 		if tok == '`' {
 			// Macro bodies can contain whole declarations. Leave branches
 			// available for indexing without expanding a directive.
@@ -76,12 +109,16 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 			case "define":
 				skipDirective(&s)
 			case "ifdef", "ifndef":
-				branches = append(branches, depth)
+				if len(branches) >= 256 {
+					return tooLarge
+				}
+				branches = append(branches, position{depth, slices.Clone(blocks), scope})
 				s.Scan()
 			case "else", "elsif":
 				// Alternatives may each open the same list of ports.
 				if len(branches) != 0 {
-					depth = branches[len(branches)-1]
+					p := branches[len(branches)-1]
+					depth, blocks, scope = p.depth, slices.Clone(p.blocks), p.scope
 					if depth == 0 {
 						words = [5]verilogToken{}
 					}
@@ -112,6 +149,7 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		if word == "module" || word == "macromodule" {
 			mod = node{File: index, lang: verilogLang, Kind: "module_declaration", Line: s.Line, begin: s.Offset}
 			instances = instances[:0]
+			previous, blocks, scope = verilogToken{}, nil, ""
 			header, skip, depth = false, false, 0
 			t := s.Scan()
 			if t == scanner.Ident && (s.TokenText() == "automatic" || s.TokenText() == "static") {
@@ -144,13 +182,33 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 					id = len(g.Nodes)
 					g.Nodes = append(g.Nodes, mod)
 				}
+				var parsed bool
 				for _, instance := range instances {
-					c := call{id, instance.line, instance.name}
-					if seen[c] > 0 {
-						seen[c]--
-						continue
+					if !instance.additional {
+						c := call{id, instance.Line, instance.Type}
+						parsed = seen[c] > 0
+						if parsed {
+							seen[c]--
+						} else {
+							g.annotated(id, c.line, c.name, ref{why: recoveredInstance})
+						}
 					}
-					g.annotated(id, c.line, c.name, ref{why: recoveredInstance})
+					if parsed && instance.Scope != "" {
+						// The instance may survive while a generate ancestor
+						// was lost. Require the exact name position and type.
+						if j, ok := unnamed[[2]int{instance.NameLine, instance.Column}]; ok {
+							s := &u.Instances[j]
+							if s.Type == instance.Type && s.Name == instance.Name && s.Owner == mod.Name {
+								s.Scope, s.Recovered = instance.Scope, true
+							}
+						}
+					} else if !parsed {
+						instance.OwnerLine = g.Nodes[id].Line
+						if len(u.Instances) >= maxCalls {
+							return tooLarge
+						}
+						u.Instances = append(u.Instances, instance.instanceFact)
+					}
 				}
 			}
 			mod.Name = ""
@@ -175,15 +233,23 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		}
 		if tok == ';' || tok == ',' {
 			if header && !skip && !g.namesOnly {
-				if typ, ok := instanceType(words); ok {
+				typ, ok := instanceType(words)
+				additional := !ok && previous.name != "" && words[2].kind == 0 && words[3].kind == scanner.Ident && words[4].kind == '('
+				if additional {
+					typ = previous
+				}
+				if ok || additional {
 					if len(instances) >= g.callLimit() {
 						return tooLarge
 					}
-					instances = append(instances, typ)
+					name := words[3]
+					instances = append(instances, item{instanceFact{Owner: mod.Name, Type: typ.name, Name: name.name, Scope: scope, Line: typ.line, NameLine: name.line, Column: name.column, Recovered: true}, additional})
 				}
+				previous = typ
 			}
 			if tok == ';' {
 				header, skip = true, false
+				previous = verilogToken{}
 			}
 			words = [5]verilogToken{}
 			continue
@@ -191,12 +257,26 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		if word == "function" || word == "task" || word == "typedef" {
 			skip = true
 		}
+		if word == "begin" {
+			if len(blocks) >= 256 {
+				return tooLarge
+			}
+			blocks = append(blocks, len(scope))
+		} else if word == "end" && len(blocks) > 0 {
+			scope = scope[:blocks[len(blocks)-1]]
+			blocks = blocks[:len(blocks)-1]
+		} else if words[4].kind == ':' && words[3].name == "begin" && tok == scanner.Ident && len(word) <= 256 {
+			if scope != "" {
+				scope += "."
+			}
+			scope += word
+		}
 		// In 'begin : label task_name();' the label is not a type.
 		if len(word) > 256 || words[4].kind == ':' && (words[3].name == "begin" || words[3].name == "end" || words[3].name == "fork") {
 			tok, word = 0, ""
 		}
 		copy(words[:], words[1:])
-		words[4] = verilogToken{tok, word, s.Line}
+		words[4] = verilogToken{tok, word, s.Line, column}
 	}
 	return nil
 }

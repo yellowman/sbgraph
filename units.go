@@ -14,6 +14,8 @@ type unit struct {
 	Imports          []string
 	Parents, Returns map[string]string
 	Macros           map[string][]macroDef `json:",omitempty"`
+	Instances        []instanceFact        `json:",omitempty"`
+	Digest           string                `json:",omitempty"`
 	Includes         []includeSite         `json:",omitempty"`
 	headers          []header
 	visible          map[int]bool

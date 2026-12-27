@@ -3,6 +3,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +59,8 @@ type call struct {
 	name       string
 }
 type graph struct {
+	Instances    []instanceSite `json:",omitempty"`
+	SourceSHA256 map[int]string `json:",omitempty"`
 	Macros       []macroSite    `json:",omitempty"`
 	Matches      []match        `json:",omitempty"`
 	Total        int            `json:",omitempty"`
@@ -420,6 +423,9 @@ func (g *graph) parse(f file, req request) error {
 	first := len(g.Nodes)
 	ext := strings.ToLower(filepath.Ext(f.Path))
 	u := unit{}
+	if extensions[ext] == verilogLang && !g.namesOnly {
+		u.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(f.Text)))
+	}
 	if !g.namesOnly || len(req.Defines) > 0 || directiveMark(ext) != 0 {
 		f.Text = u.scan(ext, f.Text, req)
 	}
@@ -629,6 +635,9 @@ func main() {
 	}
 }
 func (g *graph) finish(req request) error {
+	if req.Action == "instances" {
+		return g.instances(g.resolveMacros(req, g.fileIndex()), req.Symbol)
+	}
 	if req.Action == "macros" {
 		g.resolveSites(req)
 		return nil

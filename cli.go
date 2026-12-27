@@ -13,8 +13,9 @@ import (
 	"strings"
 )
 
-const version = "1.2.0"
+const version = "1.3.0"
 const usage = `sbgraph [options] outline|dependencies
+sbgraph [options] instances [NAME]
 sbgraph [options] query|callers|callees|impact|flow|macros SYMBOL
 sbgraph [options] search|explore QUERY
 sbgraph --stream    read newline-separated JSON packets from stdin
@@ -74,6 +75,10 @@ func cli(args []string, out io.Writer) error {
 		return errors.New("depth must be 1 to 12")
 	}
 	switch req.Action {
+	case "instances":
+		if fs.NArg() > 2 || len(req.Symbol) > 1024 {
+			return errors.New(usage)
+		}
 	case "macros":
 		req.Symbol = strings.TrimPrefix(req.Symbol, "`")
 		if fs.NArg() != 2 || !simpleName(req.Symbol) {
@@ -290,6 +295,11 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 	}
 	found := false
 	switch r.Action {
+	case "instances":
+		for _, s := range g.Instances {
+			found = true
+			printInstance(out, paths, s)
+		}
 	case "macros":
 		for _, s := range g.Macros {
 			found = true

@@ -143,7 +143,7 @@ func (m macroIndex) resolve(file, line int, word string, hdl, call bool) (string
 	return "", origin
 }
 
-func (g *graph) resolveMacros(r request, index map[string][]int) {
+func (g *graph) resolveMacros(r request, index map[string][]int) macroIndex {
 	m := g.macroIndex(r, index)
 	for i, n := range g.Nodes {
 		if n.lang != verilogLang && n.lang != native {
@@ -185,6 +185,7 @@ func (g *graph) resolveMacros(r request, index map[string][]int) {
 		info.why += "macro:" + c.name
 		g.refs[i] = info
 	}
+	return m
 }
 
 // A named macro lookup scans current tokens. It works for value macros

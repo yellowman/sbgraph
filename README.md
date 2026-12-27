@@ -36,6 +36,7 @@ sbgraph -depth 8 impact parse
 sbgraph -D DEBUG -U TRACE -I include dependencies
 sbgraph -D CORE=fast_core -U SIM -I rtl/include callers fast_core
 sbgraph -json macros CORE
+sbgraph -json instances u_fifo
 sbgraph flow value
 ```
 
@@ -183,6 +184,21 @@ generate can appear. If a syntax tree has errors, a bounded token scan
 also looks for complete module ranges and named instances. Edges added by
 this heuristic carry the label `instance (recovered)`. The HDL readers do
 not elaborate a design.
+
+Use `instances [NAME]` to map Verilog and SystemVerilog hierarchy. The
+optional filter matches the enclosing module, child type, instance name
+or a local path such as `lane.u_fifo`. JSON `Instances` records point to
+the enclosing module (`Owner`, `OwnerLine`), child type (`Type`, `Line`)
+and instance (`Name`, `NameLine`, `Column`). `Scope` holds explicit
+generate labels. A list of instances on one statement has one record per
+name. An array or generate loop has one record per written site. The
+index preserves external types without inventing a definition.
+
+Check `Recovered` for token-based matches, and `OwnerMacro`, `TypeMacro`
+and `NameMacro` for inferred spellings. `Nodes` includes matching module
+definitions. `SourceSHA256` indexes the original input text by file number.
+Use the same revision, includes and build flags as the implementation.
+A hash of one file cannot identify an elaborated design or prove timing.
 
 ## Execution
 

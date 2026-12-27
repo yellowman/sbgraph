@@ -209,8 +209,11 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 				// missing instance name. Modules cannot occur here.
 				if kind == "checker_instantiation" && n.Parent().Type() == "statement_item" {
 					target = id
-				} else {
+				} else if !n.HasError() && candidateType(id) {
 					g.annotated(active, int(n.StartPoint().Row)+1, id, ref{why: "instance"})
+					if err := g.instanceNames(n, data, g.Nodes[active], id); err != nil {
+						return err
+					}
 				}
 			}
 		case "architecture_definition":
