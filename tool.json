@@ -27,7 +27,7 @@
       },
       "symbol": {
         "type": "string",
-        "description": "Name, search words or locate path. Optional for instances. Omit for outline and dependencies."
+        "description": "Name, search terms or locate path. Optional for instances."
       },
       "top": {
         "type": "string",
@@ -39,7 +39,11 @@
       },
       "limit": {
         "type": "integer",
-        "description": "Ranked matches 1-50. Search defaults to 10, explore to 3."
+        "description": "Ranked hits 1-50. Defaults search 10, explore 3."
+      },
+      "offset": {
+        "type": "integer",
+        "description": "Flow resume offset (0-1023)."
       },
       "defines": {
         "type": "array",
@@ -53,7 +57,7 @@
         "items": {
           "type": "string"
         },
-        "description": "Up to 16 relative include directories in search order."
+        "description": "Up to 16 relative include dirs in order."
       }
     },
     "required": [

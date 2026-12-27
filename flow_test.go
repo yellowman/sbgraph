@@ -133,3 +133,25 @@ endmodule
 		}
 	}
 }
+
+func TestFlowRetention(t *testing.T) {
+	for _, count := range []int{593, 1024, 1025} {
+		var in, out bytes.Buffer
+		text := "module pipe;\nlogic state_q;\ninitial begin\n" + strings.Repeat("state_q = 1;\n", count-1) + "end\nendmodule"
+		json.NewEncoder(&in).Encode(map[string]string{"Action": "flow", "Symbol": "state_q", "Path": "pipe.sv", "Text": text})
+		if err := run(&in, &out); err != nil {
+			t.Fatal(err)
+		}
+		var g graph
+		if err := json.Unmarshal(out.Bytes(), &g); err != nil {
+			t.Fatal(err)
+		}
+		n := min(count, 1024)
+		if len(g.Flow) != n || g.Clipped != (count > 1024) {
+			t.Fatalf("%d: got %d clipped=%v", count, len(g.Flow), g.Clipped)
+		}
+		if g.Flow[0].Kind != "declaration" || g.Flow[n-1].Kind != "write" || g.Flow[n-1].Line != n+2 {
+			t.Fatalf("unexpected ends: %v %v", g.Flow[0], g.Flow[n-1])
+		}
+	}
+}

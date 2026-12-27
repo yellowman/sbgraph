@@ -113,9 +113,39 @@ func TestToolSchema(t *testing.T) {
 	if tool.Name != "code_map" || tool.Description == "" || strings.Join(props["action"].Enum, " ") != "outline query callers callees impact dependencies flow search explore macros instances locate" {
 		t.Fatal(out.String())
 	}
-	for _, key := range []string{"symbol", "path", "top", "depth", "limit", "defines", "include_paths"} {
+	for _, key := range []string{"symbol", "path", "top", "depth", "limit", "offset", "defines", "include_paths"} {
 		if props[key].Description == "" {
 			t.Errorf("missing guidance for %s", key)
+		}
+	}
+}
+
+func TestFlowPage(t *testing.T) {
+	dir := t.TempDir()
+	text := "module pipe;\nlogic state_q;\ninitial begin\n" + strings.Repeat("state_q = 1;\n", 592) + "end\nendmodule"
+	if err := os.WriteFile(filepath.Join(dir, "pipe.sv"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var all []string
+	for len(all) < 593 {
+		var out bytes.Buffer
+		if err := cli([]string{"-bounded", "-root", dir, "-offset", fmt.Sprint(len(all)), "-page-bytes", "10000", "flow", "state_q"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		rows := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if strings.HasPrefix(rows[len(rows)-1], "[More") {
+			if len(rows) < 2 || rows[len(rows)-1] != fmt.Sprintf("[More flow rows. Repeat with offset=%d]", len(all)+len(rows)-1) {
+				t.Fatal("wrong continuation")
+			}
+			rows = rows[:len(rows)-1]
+		} else if len(all)+len(rows) != 593 {
+			t.Fatal("early end")
+		}
+		all = append(all, rows...)
+	}
+	for i, row := range all[1:] {
+		if row != fmt.Sprintf("pipe.sv:%d pipe state_q [write]", i+4) {
+			t.Fatal(row)
 		}
 	}
 }

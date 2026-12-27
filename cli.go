@@ -17,11 +17,12 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.3.4"
+const version = "1.3.5"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY
-sbgraph [options] query|callers|callees|impact|flow|macros SYMBOL
+sbgraph [options] query|callers|callees|impact|macros SYMBOL
+sbgraph [options] [-offset N] [-page-bytes N] flow SYMBOL
 sbgraph [options] search|explore QUERY
 sbgraph --tool-schema    print the model function declaration as JSON
 sbgraph --stream    read newline-separated JSON packets from stdin
@@ -32,6 +33,8 @@ func cli(args []string, out io.Writer) error {
 	fs.Usage = func() { fmt.Fprintln(out, usage) }
 	root := fs.String("root", ".", "source directory")
 	bounded := fs.Bool("bounded", false, "use sandbox graph limits")
+	offset := fs.Int("offset", 0, "skip retained flow rows")
+	pageBytes := fs.Int("page-bytes", 0, "target text bytes per flow page")
 	raw := fs.Bool("json", false, "write JSON")
 	schema := fs.Bool("tool-schema", false, "print the model function declaration")
 	ver := fs.Bool("version", false, "print version")
@@ -79,6 +82,9 @@ func cli(args []string, out io.Writer) error {
 		return err
 	}
 	req.Action = fs.Arg(0)
+	if *offset < 0 || *offset >= maxFlowSites || *pageBytes < 0 || (*pageBytes > 0 && *raw) || (req.Action != "flow" && (*offset != 0 || *pageBytes != 0)) {
+		return fmt.Errorf("flow accepts -offset 0..%d and optional -page-bytes for text output", maxFlowSites-1)
+	}
 	req.Symbol = fs.Arg(1)
 	if req.Top != "" && req.Action != "locate" {
 		return errors.New("-top applies to locate")
@@ -195,6 +201,12 @@ func cli(args []string, out io.Writer) error {
 			g.Matches[i].Source = b.String()
 		}
 	}
+	if req.Action == "flow" {
+		g.Flow = g.Flow[min(*offset, len(g.Flow)):]
+		if *pageBytes > 0 {
+			return flowPage(out, paths, &g, *offset, *pageBytes)
+		}
+	}
 	if *raw {
 		return json.NewEncoder(out).Encode(struct {
 			Paths []string
@@ -305,6 +317,37 @@ func feed(root *os.Root, paths []string, req request, w io.Writer) error {
 	}
 	return nil
 }
+
+// Page by whole rows. Include at least one row so the caller can advance.
+func flowPage(out io.Writer, paths []string, g *graph, offset, budget int) error {
+	if len(g.Skipped)+len(g.Excluded) > 0 {
+		fmt.Fprintf(out, "Skipped %d malformed files, excluded %d by build flags.\n", len(g.Skipped), len(g.Excluded))
+	}
+	if g.Clipped {
+		fmt.Fprintf(out, "[flow truncated at %d sites]\n", maxFlowSites)
+	}
+	if len(g.Flow) == 0 {
+		fmt.Fprintln(out, "No matching flow sites at this offset.")
+		return nil
+	}
+	for i, s := range g.Flow {
+		row := flowRow(paths, s)
+		if i > 0 && len(row) > budget {
+			_, err := fmt.Fprintf(out, "[More flow rows. Repeat with offset=%d]\n", offset+i)
+			return err
+		}
+		if _, err := io.WriteString(out, row); err != nil {
+			return err
+		}
+		budget -= len(row)
+	}
+	return nil
+}
+
+func flowRow(paths []string, s flowSite) string {
+	return fmt.Sprintf("%s:%d %s %s [%s]\n", paths[s.File], s.Line, s.Scope, s.Name, s.Kind)
+}
+
 func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) error {
 	for _, i := range g.Skipped {
 		fmt.Fprintln(out, "Skipped malformed source", paths[i])
@@ -410,11 +453,11 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		}
 	case "flow":
 		for _, s := range g.Flow {
-			fmt.Fprintf(out, "%s:%d %s %s [%s]\n", paths[s.File], s.Line, s.Scope, s.Name, s.Kind)
+			io.WriteString(out, flowRow(paths, s))
 			found = true
 		}
 		if g.Clipped {
-			fmt.Fprintln(out, "[flow truncated]")
+			fmt.Fprintf(out, "[flow truncated at %d sites]\n", maxFlowSites)
 		}
 	case "outline", "query":
 		previous := -1

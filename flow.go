@@ -7,6 +7,8 @@ import (
 	"text/scanner"
 )
 
+const maxFlowSites = 1024
+
 type flowSite struct {
 	File, Line        int
 	Scope, Name, Kind string
@@ -69,7 +71,7 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 	var line int
 	declared := -1
 	emitAt := func(name, kind string, where int) {
-		if len(g.Flow) >= 400 {
+		if len(g.Flow) >= maxFlowSites {
 			g.Clipped = true
 			return
 		}

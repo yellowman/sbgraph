@@ -28,7 +28,7 @@ sbgraph with an argument array. The declaration alone does not execute calls.
 Resolve `path` under the allowed root for `-root`. Pass `depth`, `limit` and
 `top` as the corresponding flags. Repeat `-I` for `include_paths` in order.
 Translate each `defines` entry to `-D NAME`, `-D NAME=value` or `-U NAME`
-for `!NAME`. Pass `--`, the action and any symbol last. Keep cache paths,
+for `!NAME`. Map the flow continuation to `-offset N`. Pass `--`, the action and any symbol last. Keep cache paths,
 resource limits and output format under host control.
 
 For example, `{"action":"explore","symbol":"render","limit":2,"depth":1}`
@@ -180,8 +180,13 @@ Receiver, constructor, callback and macro labels describe inferences. A
 by-name match alone has no type guarantee. Ambiguous targets, unverified
 headers and unknown receivers deserve a source check.
 
-Flow tracks up to 128 derived names and 400 sites. The scanner uses function
-byte ranges for C, Go and Tree-sitter functions, joins continued expressions
+Flow tracks up to 128 derived names and 1,024 sites. Additional sites set
+`Clipped`. Use `-offset N` to skip N retained rows. For text output,
+`-page-bytes 10000` returns whole rows and the next offset when more remain.
+Repeat the same query with that offset on unchanged input. Pagination does
+not extend the scanner limit. The separate `locate` result cap remains 400.
+
+The scanner uses function byte ranges for C, Go and Tree-sitter functions, joins continued expressions
 and skips common comments. It follows simple address assignments and copied
 pointers. Conditional overwrites can leave a possible dependency. This is
 a local estimate. Branch merges, heap objects, shadowed variables, macros,
