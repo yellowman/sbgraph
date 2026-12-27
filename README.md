@@ -4,8 +4,6 @@
 
 **Trace a call. Follow a signal. See what a change could touch.**
 
-One Go binary · 17 queries · Runs locally · [MIT licensed](LICENSE)
-
 [Build](#build) · [Commands](#commands) · [Language coverage](#coverage) · [AI agents](#model-tools)
 
 </div>
