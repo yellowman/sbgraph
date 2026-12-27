@@ -17,8 +17,8 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.4.3"
-const usage = `sbgraph [options] outline [FILE] | dependencies | cycles
+const version = "1.4.4"
+const usage = `sbgraph [options] outline [FILE] | dependencies | cycles | unresolved
 sbgraph [options] references|implementations SYMBOL
 sbgraph [options] affected FILE [FILE ...]
 sbgraph [options] context "TASK"
@@ -29,21 +29,22 @@ sbgraph [options] [-offset N] [-page-bytes N] flow SYMBOL
 sbgraph [options] search|explore QUERY
 sbgraph --tool-schema    print the model function declaration as JSON
 sbgraph --stream    read newline-separated JSON packets from stdin
-Options: -root DIR  -bounded  -json  -cache DIR  -stats  -limit N  -depth 1..12  -D NAME[=VALUE]  -U NAME  -I DIR  -version`
+Options: -root DIR  -bounded  -json  -cache DIR  -stats  -program NAME  -offset N  -limit N  -depth 1..12  -D NAME[=VALUE]  -U NAME  -I DIR  -version`
 
 func cli(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("sbgraph", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprintln(out, usage) }
 	root := fs.String("root", ".", "source directory")
 	bounded := fs.Bool("bounded", false, "use sandbox graph limits")
-	offset := fs.Int("offset", 0, "skip retained flow rows")
-	pageBytes := fs.Int("page-bytes", 0, "target text bytes per flow page")
+	offset := fs.Int("offset", 0, "skip result rows")
+	pageBytes := fs.Int("page-bytes", 0, "target text bytes per result page")
 	raw := fs.Bool("json", false, "write JSON")
 	schema := fs.Bool("tool-schema", false, "print the model function declaration")
 	ver := fs.Bool("version", false, "print version")
 	cacheDir := fs.String("cache", "", "private cache directory")
 	stats := fs.Bool("stats", false, "report cache hits to stderr")
 	req := request{Defines: map[string]bool{}}
+	fs.StringVar(&req.Program, "program", "", "literal BSD Makefile PROG")
 	fs.StringVar(&req.Top, "top", "", "enclosing top module for locate")
 	fs.IntVar(&req.Limit, "limit", 0, "ranked result limit")
 	fs.IntVar(&req.Depth, "depth", 0, "impact depth")
@@ -85,8 +86,12 @@ func cli(args []string, out io.Writer) error {
 		return err
 	}
 	req.Action = fs.Arg(0)
-	if *offset < 0 || *offset >= maxFlowSites || *pageBytes < 0 || (*pageBytes > 0 && *raw) || (req.Action != "flow" && (*offset != 0 || *pageBytes != 0)) {
-		return fmt.Errorf("flow accepts -offset 0..%d and optional -page-bytes for text output", maxFlowSites-1)
+	if *offset < 0 || *offset > 1000000000 || *pageBytes < 0 || (*raw && *pageBytes > 0) || (req.Action == "flow" && *offset >= maxFlowSites) || (req.Action != "flow" && !pageable(req.Action) && (*offset != 0 || *pageBytes != 0)) {
+		return errors.New("invalid pagination for this action")
+	}
+	req.Offset, req.pageBytes = *offset, *pageBytes
+	if pageable(req.Action) && req.Limit == 0 && (*pageBytes > 0 || *offset > 0) && req.Action != "search" && req.Action != "explore" && req.Action != "context" {
+		req.Limit = 50
 	}
 	req.Symbol = fs.Arg(1)
 	if req.Top != "" && req.Action != "locate" {
@@ -137,7 +142,7 @@ func cli(args []string, out io.Writer) error {
 		if fs.NArg() > 2 || fs.NArg() == 2 && (req.Symbol == "" || filepath.Base(req.Symbol) != req.Symbol || !filepath.IsLocal(req.Symbol) || req.Symbol == "." || req.Symbol == ".git") {
 			return errors.New("outline takes one file name under -root")
 		}
-	case "dependencies", "cycles":
+	case "dependencies", "cycles", "unresolved":
 		if fs.NArg() != 1 {
 			return errors.New(usage)
 		}
@@ -159,6 +164,9 @@ func cli(args []string, out io.Writer) error {
 	}
 	var paths []string
 	if req.Action == "outline" && req.Symbol != "" {
+		if req.Program != "" {
+			return errors.New("program requires a directory")
+		}
 		info, e := dir.Lstat(req.Symbol)
 		if e != nil {
 			return e
@@ -171,7 +179,7 @@ func cli(args []string, out io.Writer) error {
 		}
 		req.Symbol = ""
 	} else {
-		paths, err = sources(dir, capFiles, req.Action == "outline")
+		paths, err = sources(dir, capFiles, req.Action == "outline", &req)
 	}
 	if err != nil {
 		return err
@@ -182,6 +190,12 @@ func cli(args []string, out io.Writer) error {
 			return err
 		}
 		return errors.New("no supported files")
+	}
+	if req.Program != "" {
+		paths, err = selectProgram(dir, paths, &req)
+		if err != nil {
+			return err
+		}
 	}
 	var g graph
 	if !*bounded && *cacheDir == "" && (req.Action == "query" || req.Action == "search") {
@@ -240,6 +254,20 @@ func cli(args []string, out io.Writer) error {
 			g.Matches[i].Source = b.String()
 		}
 	}
+	if req.Program != "" {
+		g.Program = req.Program
+		g.EffectiveFlags = req.profileFlags
+		if !*raw {
+			flags := strings.Join(req.profileFlags, ", ")
+			if flags == "" {
+				flags = "none"
+			}
+			if len(flags) > 512 {
+				flags = flags[:512] + "..."
+			}
+			fmt.Fprintf(out, "Program %s (literal Makefile, effective flags %s)\n", req.Program, flags)
+		}
+	}
 	if req.Action == "flow" {
 		g.Flow = g.Flow[min(*offset, len(g.Flow)):]
 		if *pageBytes > 0 {
@@ -266,7 +294,7 @@ func supported(path string) bool {
 	}
 	return false
 }
-func sources(root *os.Root, capFiles int, outline bool) ([]string, error) {
+func sources(root *os.Root, capFiles int, outline bool, r *request) ([]string, error) {
 	var paths []string
 	dirs := []string{"."}
 	visited := 0
@@ -297,6 +325,8 @@ func sources(root *os.Root, capFiles int, outline bool) ([]string, error) {
 					continue
 				}
 				dirs = append(dirs, name)
+			} else if r.Program != "" && e.Name() == "Makefile" && e.Type().IsRegular() {
+				r.manifests = append(r.manifests, path)
 			} else if e.Type().IsRegular() && (supported(name) || outline && outlineOnly(strings.ToLower(filepath.Ext(name)))) {
 				paths = append(paths, name)
 				if len(paths) > capFiles {
@@ -373,15 +403,19 @@ func flowRow(paths []string, s flowSite) string {
 }
 
 func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) error {
-	for _, i := range g.Skipped {
-		fmt.Fprintln(out, "Skipped malformed source", paths[i])
-	}
-	for _, i := range g.Excluded {
-		fmt.Fprintln(out, "Excluded by build flags", paths[i])
+	if r.pageBytes > 0 && len(g.Skipped)+len(g.Excluded) > 0 {
+		fmt.Fprintf(out, "Skipped %d malformed files, excluded %d by build flags.\n", len(g.Skipped), len(g.Excluded))
+	} else {
+		for _, i := range g.Skipped {
+			fmt.Fprintln(out, "Skipped malformed source", paths[i])
+		}
+		for _, i := range g.Excluded {
+			fmt.Fprintln(out, "Excluded by build flags", paths[i])
+		}
 	}
 	if len(g.programs.unknown) > 0 {
 		flags := g.programs.unknown
-		fmt.Fprintf(out, "Unspecified Makefile flags (%s): both branches considered. Select NAME or !NAME (CLI -D or -U).\n", strings.Join(flags[:min(len(flags), 8)], ", "))
+		fmt.Fprintf(out, "Unspecified Makefile flags (%.512s): both branches considered. Select NAME or !NAME (CLI -D or -U).\n", strings.Join(flags[:min(len(flags), 8)], ", "))
 	}
 	if g.Unresolved > 0 && r.Action != "search" && r.Action != "query" && r.Action != "outline" {
 		fmt.Fprintf(out, "Whole graph: %d unresolved (%d unresolved macro sites, %d unbound callbacks, %d other)\n", g.Unresolved, g.unexpanded, g.missingBindings, g.Unresolved-g.unexpanded-g.missingBindings)
@@ -394,6 +428,17 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		return fmt.Sprintf("%s:%d %s", paths[n.File], n.Line, name)
 	}
 	found := false
+	flush := func() {}
+	if pageable(r.Action) {
+		if r.pageBytes > 0 {
+			page := &textPage{dst: out, start: r.Offset, budget: r.pageBytes}
+			out = page
+			flush = page.flush
+			defer page.finish(g.NextOffset, g.Total)
+		} else if g.NextOffset > 0 {
+			defer fmt.Fprintf(out, "[More results. Repeat with offset=%d (%d recorded)]\n", g.NextOffset, g.Total)
+		}
+	}
 	switch r.Action {
 	case "locate":
 		p := g.Location
@@ -426,11 +471,13 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		}
 	case "instances":
 		for _, s := range g.Instances {
+			flush()
 			found = true
 			printInstance(out, paths, s)
 		}
 	case "macros":
 		for _, s := range g.Macros {
+			flush()
 			found = true
 			fmt.Fprintf(out, "%s:%d:%d %s %s", paths[s.File], s.Line, s.Column, s.Kind, s.Name)
 			if s.Body != "" {
@@ -453,11 +500,10 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 			}
 			fmt.Fprintln(out)
 		}
-		if g.Clipped {
-			fmt.Fprintln(out, "[macro sites truncated]")
-		}
-	case "references", "implementations", "cycles", "affected":
+
+	case "references", "implementations", "cycles", "affected", "unresolved":
 		for _, row := range g.Findings {
+			flush()
 			found = true
 			if row.File >= 0 {
 				fmt.Fprint(out, paths[row.File])
@@ -467,11 +513,10 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 			}
 			fmt.Fprintf(out, " [%s] %s\n", row.Kind, row.Detail)
 		}
-		if g.Clipped {
-			fmt.Fprintf(out, "[Partial results: %d shown of %d recorded]\n", len(g.Findings), g.Total)
-		}
+
 	case "search", "explore", "context":
 		for _, m := range g.Matches {
+			flush()
 			found = true
 			fmt.Fprintf(out, "%s [rank %d]\n", label(m.Definition), m.Score)
 			fmt.Fprint(out, m.Source)
@@ -485,14 +530,13 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 				}
 			}
 		}
-		if g.Total > len(g.Matches) {
-			fmt.Fprintf(out, "%d more matches\n", g.Total-len(g.Matches))
-		}
+
 		if g.Clipped {
 			fmt.Fprintln(out, "[additional paths omitted]")
 		}
 	case "dependencies":
 		for _, e := range g.Dependencies {
+			flush()
 			fmt.Fprintln(out, paths[e[0]], "->", paths[e[1]])
 			found = true
 		}
@@ -531,6 +575,7 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		}
 	default:
 		for i, e := range g.Edges {
+			flush()
 			hint := g.Hints[i]
 			if hint == "" {
 				hint = "by name"

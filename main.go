@@ -82,6 +82,10 @@ func (c callSite) hint() ref {
 
 type graph struct {
 	programs                    programs
+	diagnostics                 *request
+	Program                     string   `json:",omitempty"`
+	EffectiveFlags              []string `json:",omitempty"`
+	NextOffset                  int      `json:",omitempty"`
 	unexpanded, missingBindings int
 	Findings                    []finding      `json:",omitempty"`
 	Location                    *endpoint      `json:",omitempty"`
@@ -209,7 +213,7 @@ func (g *graph) readC(index int, text string) error {
 			}
 			if tok == '=' && prior != "=" && prev != "=" {
 				switch {
-				case prior == "." || prior == ">":
+				case prior == "." || (prior == ">" && history[1] == "-"):
 					lhs = "." + prev
 				case pointer != "":
 					lhs = pointer
@@ -315,7 +319,7 @@ func (g *graph) readC(index int, text string) error {
 			case '(':
 				if body >= 0 {
 					switch {
-					case line > 0 && (prior == "." || prior == ">"):
+					case line > 0 && (prior == "." || (prior == ">" && history[1] == "-")):
 						g.annotated(body, line, "."+prev, ref{why: "field", owner: receiver()})
 					case line > 0 && params[prev] != "":
 						g.annotated(body, line, params[prev], ref{why: "parameter"})
@@ -543,6 +547,12 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		}
 		if i == 0 {
 			req = packet.request
+			if req.Program != "" {
+				return errors.New("program requires a directory with Makefiles")
+			}
+			if req.Offset < 0 || req.Offset > 1000000000 || (req.Offset > 0 && !pageable(req.Action)) || req.Limit > 50 || req.Limit < 0 {
+				return errors.New("invalid result page")
+			}
 			if req.Action == "locate" {
 				p, err := parseEndpoint(req.Symbol, req.Top)
 				if err != nil {
@@ -702,7 +712,11 @@ func (g *graph) finish(req request) error {
 		return g.instances(g.resolveMacros(req, g.fileIndex()), "")
 	}
 	if req.Action == "instances" {
-		return g.instances(g.resolveMacros(req, g.fileIndex()), req.Symbol)
+		if err := g.instances(g.resolveMacros(req, g.fileIndex()), req.Symbol); err != nil {
+			return err
+		}
+		g.Instances = window(g, req, g.Instances)
+		return nil
 	}
 	if req.Action == "macros" {
 		g.resolveSites(req)
@@ -716,6 +730,9 @@ func (g *graph) finish(req request) error {
 		g.Nodes = nil
 		return nil
 	}
+	if req.Action == "unresolved" {
+		g.diagnostics = &req
+	}
 	g.prepare(req)
 	if !g.namesOnly && req.Action != "query" && req.Action != "outline" && req.Action != "search" {
 		if err := g.expandBindings(); err != nil {
@@ -724,6 +741,10 @@ func (g *graph) finish(req request) error {
 		if err := g.link(req); err != nil {
 			return err
 		}
+	}
+	if req.Action == "unresolved" {
+		g.Nodes, g.Edges, g.Hints = nil, nil, nil
+		return nil
 	}
 	if req.Action == "cycles" || req.Action == "affected" || req.Action == "dependencies" {
 		seen := map[[2]int]bool{}
@@ -743,6 +764,7 @@ func (g *graph) finish(req request) error {
 		if req.Action != "dependencies" {
 			return g.fileReport(req)
 		}
+		g.Dependencies = window(g, req, g.Dependencies)
 	} else {
 		g.project(req)
 	}

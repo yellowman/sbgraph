@@ -7,7 +7,12 @@ import (
 
 // Traverse incoming edges only to the requested depth. IDs mark first discovery.
 type request struct {
-	Limit          int
+	selected       bool
+	Limit, Offset  int
+	Program        string
+	pageBytes      int
+	manifests      []string
+	profileFlags   []string
 	Action, Symbol string
 	Top            string
 	Defines        map[string]bool
@@ -52,6 +57,9 @@ func (g *graph) project(r request) {
 	hints := map[int]string{}
 	for i, e := range g.Edges {
 		if (r.Action == "callees" && ids[e[0]] == 1) || (r.Action != "callees" && ids[e[1]] == 1) || (r.Action == "impact" && ids[e[1]] > 0 && ids[e[1]] <= depth) {
+			if !g.take(r, len(keep), 0) {
+				continue
+			}
 			if ids[e[0]] == 0 {
 				ids[e[0]] = 3
 			}
@@ -336,7 +344,7 @@ func (g *graph) link(r request) error {
 		}
 		// Unknown receiver and several plausible classes: leave it unresolved.
 		if info.why == "member" && info.owner == "" && count > 1 {
-			g.Unresolved++
+			g.unresolvedSite(c, "ambiguous receiver")
 			continue
 		}
 		for _, id := range ids {
@@ -437,11 +445,11 @@ func (g *graph) expandBindings() error {
 		}
 		if len(targets) == 0 {
 			g.missingBindings++
-			g.Unresolved++
+			g.unresolvedSite(c, "unbound callback")
 			continue
 		}
 		if len(targets) > maxCallbackTargets {
-			g.Unresolved++
+			g.unresolvedSite(c, "callback target limit")
 			targets = targets[:maxCallbackTargets]
 		}
 		for _, target := range targets {
@@ -453,7 +461,7 @@ func (g *graph) expandBindings() error {
 				path := filepath.Join(filepath.Dir(g.paths[target.origin]), mod)
 				rel, err := filepath.Rel(filepath.Dir(g.paths[g.Nodes[c.from].File]), path)
 				if err != nil {
-					g.Unresolved++
+					g.unresolvedSite(c, "callback module unavailable")
 					continue
 				}
 				mod = "./" + rel

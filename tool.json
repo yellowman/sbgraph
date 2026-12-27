@@ -1,6 +1,6 @@
 {
   "name": "code_map",
-  "description": "Map code/RTL. outline lists names, query shows code, search ranks names, explore adds paths, context takes a task. callers includes argument uses. references finds identifiers. impact follows callers, cycles and dependencies map files, affected finds dependents. flow traces data, locate maps RTL pins. Verify inferred links.",
+  "description": "Map code/RTL. outline lists names, query shows code, search ranks names, explore adds paths, context takes a task. callers includes argument uses. references finds identifiers. impact follows callers, cycles and dependencies map files, affected finds dependents. flow traces data, locate maps RTL pins. Verify inferred links. unresolved lists macro and callback sites with reasons. Repeat with offset for more rows.",
   "parameters": {
     "type": "object",
     "properties": {
@@ -23,7 +23,8 @@
           "implementations",
           "cycles",
           "affected",
-          "context"
+          "context",
+          "unresolved"
         ]
       },
       "path": {
@@ -32,7 +33,7 @@
       },
       "symbol": {
         "type": "string",
-        "description": "Name, locate path, task (context) or comma-separated files (affected). Omit for cycles."
+        "description": "Name, locate path, task (context) or comma-separated files (affected). Omit for cycles. Omit for unresolved."
       },
       "top": {
         "type": "string",
@@ -48,7 +49,7 @@
       },
       "offset": {
         "type": "integer",
-        "description": "Flow offset 0-1023."
+        "description": "Zero-based continuation from the previous result. Omit for outline, query and locate. Flow 0-1023."
       },
       "defines": {
         "type": "array",
@@ -63,6 +64,10 @@
           "type": "string"
         },
         "description": "16 relative dirs max, in order."
+      },
+      "program": {
+        "type": "string",
+        "description": "BSD Makefile PROG, e.g. isisd. Use a common parent containing shared .PATH sources. Explicit defines override inferred flags."
       }
     },
     "required": [

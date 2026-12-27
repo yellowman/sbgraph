@@ -60,7 +60,7 @@ sbgraph with an argument array. The declaration alone does not execute calls.
 Resolve `path` under the allowed root for `-root`. Pass `depth`, `limit` and
 `top` as the corresponding flags. Repeat `-I` for `include_paths` in order.
 Translate each `defines` entry to `-D NAME`, `-D NAME=value` or `-U NAME`
-for `!NAME`. Map the flow continuation to `-offset N`. Pass `--`, the action and any symbol last. Keep cache paths,
+for `!NAME`. Map `offset` to `-offset N` and `program` to `-program NAME`. Pass `--`, the action and any symbol last. Keep cache paths,
 resource limits and output format under host control.
 
 For example, `{"action":"explore","symbol":"render","limit":2,"depth":1}`
@@ -199,7 +199,23 @@ sbgraph context "where do we choose the sandbox profile"
   source excerpts and call paths. It uses no model or embedding service.
 
 The first four actions return up to 50 rows. `context` defaults to three
-matches. Set `-limit` to change the count. Narrow the index when clipped.
+matches. Set `-limit` to change the count. Repeat a query on unchanged input with the returned zero-based `-offset`.
+JSON pages carry `NextOffset` when another page exists. Use `-page-bytes 10000`
+for a text budget. It stops between results and marks an oversized first
+result if it must shorten one. For example:
+
+```sh
+sbgraph -root usr.sbin -offset 50 cycles
+sbgraph -root usr.sbin -program isisd callers putmsg
+sbgraph -root usr.sbin -program isisd unresolved
+```
+
+Paging covers references, implementations, cycles, affected, unresolved,
+callers, callees, impact, dependencies, instances, macros, search, explore
+and context. Flow uses its separate retained-row limit. `unresolved` shows
+the use line, enclosing symbol, spelling and reason for failed macro and
+callback resolution or an ambiguous receiver. External calls without a
+definition are outside that count.
 
 Python and JavaScript callback arguments are tagged as argument references.
 Python class and constant uses are also labeled in incoming and outgoing
@@ -237,8 +253,18 @@ parent to include them. Unassigned files retain normal name resolution.
 Conditional or dynamic source lists are skipped. Above 64 programs or
 2 MiB of manifests the graph falls back to ordinary resolution. A program
 label indicates shared build membership, not proof of runtime dispatch.
-Makefile flags are hints. For example, use `-D ISIS -U RSVP` to select
-both conditions explicitly. Unresolved counts cover the entire graph.
+Without a profile, Makefile flags are hints. For example, use
+`-D ISIS -U RSVP` to select both conditions explicitly.
+
+In directory mode `-program NAME` selects a unique literal PROG and its
+indexed SRCS, plus .h files in source, program and supplied include
+directories. Use the common parent of sibling builds. It applies literal
+CFLAGS and CPPFLAGS defines and undefines. A define seen only in a peer
+build sharing source files is assumed off. Explicit flags override that
+inference. Other conditions remain open. Check the effective flags against
+the real build, especially for generated headers and platform defaults.
+An unknown or ambiguous program or missing supported source fails the query.
+The stream protocol has no Makefile access. Unresolved counts cover the entire graph.
 
 The index follows identifier aliases and simple C forwarding macros at
 their use lines, including earlier includes and undef directives. Verilog

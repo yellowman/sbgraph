@@ -219,7 +219,7 @@ func (g *graph) resolveMacros(r request, index map[string][]int) macroIndex {
 		g.calls[i].name = target
 		if target == "" {
 			g.unexpanded++
-			g.Unresolved++
+			g.unresolvedSite(c, "macro "+origin.Status)
 			continue
 		}
 
@@ -246,8 +246,7 @@ func (g *graph) macroSites(i int, f file, r request) {
 	var u unit
 	ext := strings.ToLower(filepath.Ext(f.Path))
 	u.scanDirectives(ext, f.Text, r, func(s macroSite) {
-		if len(g.Macros) >= 1000 {
-			g.Clipped = true
+		if !g.take(r, len(g.Macros), 1000) {
 			return
 		}
 		s.File = i

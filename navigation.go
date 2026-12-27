@@ -15,13 +15,7 @@ type finding struct {
 }
 
 func (g *graph) report(r request, file, line int, kind, detail string) {
-	g.Total++
-	limit := r.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if len(g.Findings) >= min(limit, 50) {
-		g.Clipped = true
+	if !g.take(r, len(g.Findings), 50) {
 		return
 	}
 	if len(detail) > 1024 {

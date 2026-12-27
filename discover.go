@@ -132,6 +132,10 @@ func (g *graph) discover(r request) {
 		return x.Line - y.Line
 	})
 	g.Total = len(hits)
+	hits = hits[min(len(hits), r.Offset):]
+	if len(hits) > limit {
+		g.NextOffset = r.Offset + limit
+	}
 	var incoming, outgoing [][]int
 	if r.Action == "explore" || r.Action == "context" {
 		incoming = make([][]int, len(g.Nodes))
