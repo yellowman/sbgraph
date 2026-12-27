@@ -78,6 +78,8 @@ func identifier(n ts.Node, data []byte) string {
 	return ""
 }
 
+const maxSyntaxDepth = 512
+
 func (g *graph) readSyntax(index int, text string, lang family) error {
 	p := ts.NewParser()
 	grammar := cpp.Language()
@@ -122,8 +124,8 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 	moduleID := -1
 	var visit func(ts.Node, int, string, int, *scope) error
 	visit = func(n ts.Node, active int, owner string, depth int, env *scope) error {
-		if depth > 256 {
-			return exceeded("syntax_depth", depth, 256).at("", int(n.StartPoint().Row)+1)
+		if depth > maxSyntaxDepth {
+			return exceeded("syntax_depth", depth, maxSyntaxDepth).at("", int(n.StartPoint().Row)+1)
 		}
 		var name, target string
 		local := false

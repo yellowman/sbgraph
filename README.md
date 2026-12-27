@@ -259,10 +259,11 @@ Limit errors on stderr identify the guard, the first observed count and the
 configured limit. File and line information appear when available. For example,
 
 ```text
-sbgraph: graph limit exceeded [syntax_depth]: observed 257, limit 256 at "design.sv":3
+sbgraph: graph limit exceeded [syntax_depth]: observed 513, limit 512 at "design.sv":3
 ```
 
-This means the tree walk stopped at depth 257. The full depth is unknown.
+The named Tree-sitter walk allows 512 levels and stopped at 513.
+Error recovery can add syntax nodes without corresponding logic levels. The full depth is unknown.
 Both profiles enforce this per-file guard. If the expression belongs to an
 inactive branch, pass the build's explicit flags (for example, `-U CHECKS`).
 Unspecified conditions leave both branches visible. `-limit` affects ranked

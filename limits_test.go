@@ -21,7 +21,7 @@ func TestConditionalSyntaxLimit(t *testing.T) {
 		var out bytes.Buffer
 		err := cli(append(args, "instances"), &out)
 		var e *limitError
-		if !errors.Is(err, tooLarge) || !errors.As(err, &e) || e.ID != "syntax_depth" || e.Path != "design.sv" || e.Line != 3 || e.Observed != 257 || e.Limit != 256 {
+		if !errors.Is(err, tooLarge) || !errors.As(err, &e) || e.ID != "syntax_depth" || e.Path != "design.sv" || e.Line != 3 || e.Observed != 513 || e.Limit != 512 {
 			t.Fatalf("%v: %v", flags, err)
 		}
 		t.Log(err)
@@ -63,5 +63,25 @@ func TestStreamFileLimitDiagnostic(t *testing.T) {
 	err := run(&in, &out)
 	if !errors.Is(err, tooLarge) || !strings.Contains(err.Error(), "[source_files]") || out.Len() != 0 {
 		t.Fatal(err)
+	}
+}
+
+func TestDeepNamedSyntax(t *testing.T) {
+	// The Python grammar adds one named parenthesized_expression per pair.
+	// The RTL grammar adds several named nodes per parenthesized expression.
+	for _, tc := range []struct {
+		path, pre, post string
+		count           int
+	}{
+		{"deep.py", "x = ", "\n", 300},
+		{"deep.sv", "module top;\nwire x = ", ";\nendmodule\n", 100},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			var g graph
+			text := tc.pre + strings.Repeat("(", tc.count) + "1" + strings.Repeat(")", tc.count) + tc.post
+			if err := g.parse(file{tc.path, text}, request{}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
