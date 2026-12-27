@@ -109,6 +109,13 @@ func (g *graph) matchesModule(from, to int, mod string) bool {
 	if relativeModule(mod) {
 		return g.relativeTarget(from, to, mod)
 	}
+	candidate := g.modules[to]
+	if strings.HasSuffix(candidate, "/__init__") && strings.HasPrefix(filepath.Ext(g.paths[to]), ".py") {
+		pkg := strings.TrimSuffix(candidate, "/__init__")
+		if pkg == mod || strings.HasSuffix(pkg, "/"+mod) {
+			return true
+		}
+	}
 	return g.modules[to] == mod || strings.HasSuffix(g.modules[to], "/"+mod) ||
 		filepath.Join(filepath.Dir(g.paths[from]), mod) == g.modules[to]
 }
@@ -220,6 +227,11 @@ func (g *graph) link(r request) error {
 			if info.why == "constructor" && info.module == "" && n.File != from.File {
 				return -1
 			}
+			// An untyped Python receiver may denote an instance method,
+			// but shadowing an import must not link a free function.
+			if from.lang == python && info.why == "member" && n.Owner == "" {
+				return -1
+			}
 			if from.lang == javascript && info.why == "" && n.Kind == "method" {
 				return -1
 			}
@@ -260,6 +272,15 @@ func (g *graph) link(r request) error {
 					if parent == n.Owner {
 						return 80 - dist*2 + bonus
 					}
+				}
+				return -1
+			}
+			// A from-import can name a class instead of a module.
+			// Accept its methods only with an exact owner and module.
+			if from.lang == python && info.why == "alias" && info.module != "" && n.Owner != "" {
+				dir, owner := filepath.Split(info.module)
+				if dir != "" && owner == n.Owner && g.matchesModule(from.File, n.File, strings.TrimSuffix(dir, "/")) {
+					return 45
 				}
 				return -1
 			}
@@ -364,12 +385,21 @@ func (g *graph) link(r request) error {
 
 // A field can be initialized to several functions in separate translation
 // units. Keep every observed binding, and report these edges as inferred.
-func (g *graph) bind(field, target string) {
-	if field == "" || target == "" || g.namesOnly {
+type callbackTarget struct {
+	Name   string
+	Module string `json:",omitempty"`
+	// The importer may differ from the file invoking the callback.
+	// Recompute its index during merge, including on cache hits.
+	origin int
+}
+
+func (g *graph) bind(field, target string) { g.bindTarget(field, callbackTarget{Name: target}) }
+func (g *graph) bindTarget(field string, target callbackTarget) {
+	if field == "" || target.Name == "" || g.namesOnly {
 		return
 	}
 	if g.pointers == nil {
-		g.pointers = map[string][]string{}
+		g.pointers = map[string][]callbackTarget{}
 	}
 	list := g.pointers[field]
 	if len(list) >= 64 || len(g.pointers) >= g.callLimit() {
@@ -402,7 +432,17 @@ func (g *graph) expandBindings() error {
 			if len(g.calls) >= g.callLimit() {
 				return exceeded("expanded_calls", len(g.calls)+1, g.callLimit()).at(g.paths[g.Nodes[c.from].File], c.line)
 			}
-			g.annotated(c.from, c.line, target, ref{why: "pointer"})
+			mod := target.Module
+			if relativeModule(mod) {
+				path := filepath.Join(filepath.Dir(g.paths[target.origin]), mod)
+				rel, err := filepath.Rel(filepath.Dir(g.paths[g.Nodes[c.from].File]), path)
+				if err != nil {
+					g.Unresolved++
+					continue
+				}
+				mod = "./" + rel
+			}
+			g.annotated(c.from, c.line, target.Name, ref{why: "pointer", module: mod})
 		}
 	}
 	return nil

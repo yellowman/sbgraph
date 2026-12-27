@@ -46,7 +46,7 @@ func (u *unit) appSite(n ts.Node, kind string, lang family, data []byte, env *sc
 				name = atom(n, data)
 			}
 			m := atom(p.ChildByFieldName("module_name"), data)
-			if m == name {
+			if base := p.ChildByFieldName("module_name"); base.IsNull() || base.StartByte() == n.StartByte() {
 				return
 			}
 			mod = pythonModule(m)
@@ -64,6 +64,19 @@ func (u *unit) appSite(n ts.Node, kind string, lang family, data []byte, env *sc
 			return
 		}
 		why = "import"
+	case "attribute":
+		if lang != python {
+			return
+		}
+		p := n.Parent()
+		if p.IsNull() || p.Type() != "pair" {
+			return
+		}
+		if v := p.ChildByFieldName("value"); v.IsNull() || v.StartByte() != n.StartByte() {
+			return
+		}
+		b := env.pythonMember(n, data)
+		name, mod, why = b.name, b.module, "reference"
 	case "identifier":
 		p := n.Parent()
 		if p.Type() != "pair" {

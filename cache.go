@@ -15,7 +15,7 @@ type facts struct {
 	Nodes      []node
 	Tags       [][5]int
 	Calls      []factCall
-	Pointers   map[string][]string
+	Pointers   map[string][]callbackTarget
 	Unresolved int
 }
 type factCall struct {
@@ -120,7 +120,10 @@ func (g *graph) merge(part *graph, i int) error {
 	}
 	for k, vs := range part.pointers {
 		for _, v := range vs {
-			g.bind(k, v)
+			if relativeModule(v.Module) {
+				v.origin = i
+			}
+			g.bindTarget(k, v)
 		}
 	}
 	g.Unresolved += part.Unresolved

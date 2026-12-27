@@ -244,6 +244,12 @@ Use the evidence label on each edge. A file-local target or an included
 definition has scope evidence. Matching arity narrows Java and C# overloads.
 C++ prefers overloads with compatible argument counts within the same
 scope. Defaults, variadic parameters and equal counts can leave ties.
+Python follows package imports such as `from pkg import jobs as j` in both
+`j.task()` and `submit(j.task)`. A qualified callback appears as an argument
+reference. A visible call through its positional parameter can also produce
+an inferred pointer edge. Keyword arguments are reported at the passing
+site without assuming their positional slot.
+
 Python constructor lookup uses the calling file or an explicit import.
 For classes without an explicit `__init__`, the target is the class definition.
 Relative imports resolve from the importing package. JSX opening and

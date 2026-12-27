@@ -212,3 +212,29 @@ func TestNavigationCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestCachedPythonModuleCallback(t *testing.T) {
+	root, cache := t.TempDir(), t.TempDir()
+	if err := os.Chmod(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"pkg", "other"} {
+		if err := os.Mkdir(filepath.Join(root, path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, source := range map[string]string{"pkg/jobs.py": "def task(): pass", "other/jobs.py": "def task(): pass", "queue.py": "def submit(cb): cb()", "pkg/main.py": "from . import jobs\nfrom queue import submit\ndef enqueue(): submit(jobs.task)"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(source), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{"", cache, cache} {
+		var out bytes.Buffer
+		if err := cli([]string{"-bounded", "-root", root, "-cache", dir, "callers", "task"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(out.String(), "-> pkg/jobs.py:1 task") != 2 || strings.Contains(out.String(), "other/jobs.py") {
+			t.Fatal(out.String())
+		}
+	}
+}

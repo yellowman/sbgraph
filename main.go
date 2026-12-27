@@ -83,7 +83,7 @@ type graph struct {
 	Unresolved   int            `json:",omitempty"`
 	large        bool
 	namesOnly    bool
-	pointers     map[string][]string
+	pointers     map[string][]callbackTarget
 }
 
 var tooLarge = errors.New("graph limit exceeded")

@@ -94,7 +94,7 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 			name := atom(n, data)
 			if p.Type() == "import_from_statement" {
 				m := atom(p.ChildByFieldName("module_name"), data)
-				if name != m {
+				if fieldName := p.ChildByFieldName("module_name"); !fieldName.IsNull() && fieldName.StartByte() != n.StartByte() {
 					s.set(name, binding{name: name, module: pythonModule(m)})
 				}
 			} else if p.Type() == "import_statement" {
@@ -173,6 +173,10 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 			return
 		}
 		switch right.Type() {
+		case "attribute":
+			if lang == python && left.Type() == "identifier" {
+				dst.set(name, s.pythonMember(right, data))
+			}
 		case "identifier":
 			alias := identifier(right, data)
 			b := s.get(alias)
@@ -202,6 +206,30 @@ func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
 			}
 		}
 	}
+}
+
+// In "from pkg import jobs as j", a bare j names an export of pkg,
+// while j.task is a member of pkg.jobs. Preserve leading ./ and ../
+// until the graph knows the importing file's path.
+func (b binding) pythonReceiver() string {
+	if b.module == "" || b.name == "" {
+		return b.module
+	}
+	return strings.TrimSuffix(b.module, "/") + "/" + b.name
+}
+
+// Match only a receiver backed by an import. An arbitrary object's
+// attribute is not evidence for a same-named module function.
+func (s *scope) pythonMember(n ts.Node, data []byte) binding {
+	if n.IsNull() || n.Type() != "attribute" {
+		return binding{}
+	}
+	receiver := atom(n.ChildByFieldName("object"), data)
+	mod := s.get(receiver).pythonReceiver()
+	if mod == "" {
+		return binding{}
+	}
+	return binding{name: identifier(n, data), module: mod}
 }
 
 func (s *scope) resolve(n ts.Node, lang family, owner, target string, data []byte) (string, ref) {
@@ -246,6 +274,9 @@ func (s *scope) resolve(n ts.Node, lang family, owner, target string, data []byt
 	if b := s.get(raw); b.typ != "" {
 		return target, ref{owner: b.typ, why: "receiver"}
 	} else if b.module != "" {
+		if lang == python {
+			return target, ref{module: b.pythonReceiver(), why: "alias"}
+		}
 		return target, ref{module: b.module, why: "alias"}
 	}
 	if len(raw) > 0 && raw[0] >= 'A' && raw[0] <= 'Z' {
@@ -289,6 +320,22 @@ func (s *scope) arguments(g *graph, n ts.Node, lang family, target string, data 
 		if i == 32 {
 			break
 		}
+		keyword := lang == python && arg.Type() == "keyword_argument"
+		if keyword {
+			arg = arg.ChildByFieldName("value")
+			if arg.IsNull() {
+				continue
+			}
+		}
+		if lang == python && arg.Type() == "attribute" {
+			if b := s.pythonMember(arg, data); b.module != "" && b.name != "" {
+				g.annotated(active, int(arg.StartPoint().Row)+1, b.name, ref{module: b.module, why: "argument reference"})
+				if !keyword {
+					g.bindTarget(cbSlot(lang, target, i), callbackTarget{Name: b.name, Module: b.module})
+				}
+			}
+			continue
+		}
 		if arg.Type() != "identifier" {
 			continue
 		}
@@ -301,7 +348,14 @@ func (s *scope) arguments(g *graph, n ts.Node, lang family, target string, data 
 			if b.typ == "" && (b.module != "" || b.name == "") {
 				g.annotated(active, int(arg.StartPoint().Row)+1, name, ref{module: b.module, why: "argument reference"})
 			}
-			g.bind(cbSlot(lang, target, i), name)
+			if keyword {
+				continue
+			}
+			if lang == python && b.module != "" {
+				g.bindTarget(cbSlot(lang, target, i), callbackTarget{Name: name, Module: b.module})
+			} else {
+				g.bind(cbSlot(lang, target, i), name)
+			}
 		}
 	}
 }
