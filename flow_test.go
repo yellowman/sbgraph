@@ -62,7 +62,7 @@ func TestVerilogWidePortLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.paths = []string{f.Path}
-	if err := g.trace(0, f.Text, "probe", g.Nodes); err != nil {
+	if err := g.trace(0, f.Text, "probe", g.Nodes, g.units[0].VerilogDecls); err != nil {
 		t.Fatal(err)
 	}
 	if len(g.Flow) != 3 || g.Flow[0].Scope != "sink" || g.Flow[1].Scope != "host" || g.Flow[2].Scope != "host" {
@@ -94,6 +94,42 @@ func TestFlowBoundaries(t *testing.T) {
 		}
 		if !strings.Contains(text, tc.want) || strings.Contains(text, tc.avoid) {
 			t.Errorf("%s: %s", tc.path, text)
+		}
+	}
+}
+
+func TestVerilogDeclarationSites(t *testing.T) {
+	const src = `module sample(
+ input wire clk,
+ output logic [7:0] first, second
+);
+ (* keep="true" *) logic [1:0] lanes [0:3], extra;
+ wire [7:0] copy;
+ always_ff @(posedge clk) begin
+   second <= {
+      lanes[0], lanes[1], lanes[2], extra
+   };
+ end
+ assign copy = second;
+ sink u(.second(copy));
+endmodule
+`
+	for name, line := range map[string]int{"clk": 2, "first": 3, "second": 3, "lanes": 5, "extra": 5, "copy": 6} {
+		g := scanRequest(t, request{Action: "flow", Symbol: name}, file{"sample.sv", src})
+		var decls []int
+		for _, s := range g.Flow {
+			if s.Kind == "declaration" {
+				decls = append(decls, s.Line)
+			}
+		}
+		if !slices.Equal(decls, []int{line}) {
+			t.Errorf("wrong declaration for %s: %v", name, g.Flow)
+		}
+		if name == "second" && !slices.Contains(g.Flow, flowSite{0, 8, "sample", "second", "write"}) {
+			t.Errorf("lost concatenated write: %v", g.Flow)
+		}
+		if name == "lanes" && !slices.Contains(g.Flow, flowSite{0, 8, "sample", "second", "depends on lanes"}) {
+			t.Errorf("lost concatenation: %v", g.Flow)
 		}
 	}
 }

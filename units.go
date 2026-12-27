@@ -8,6 +8,7 @@ import (
 )
 
 type unit struct {
+	VerilogDecls     []int                        `json:",omitempty"`
 	Package          string                       `json:",omitempty"`
 	Interfaces       map[string]map[string]string `json:",omitempty"`
 	Excluded         bool                         `json:",omitempty"`

@@ -36,7 +36,7 @@ func verilogSelectBase(lhs []string) string {
 // Track simple assignments in source order, separately for each function.
 // A redefinition kills the previous dependency. A call argument is a use,
 // never proof of a write through the argument.
-func (g *graph) trace(file int, text, symbol string, nodes []node) error {
+func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) error {
 	if symbol == "" {
 		return nil
 	}
@@ -67,13 +67,15 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 	var indent int
 	var statement []string
 	var line int
-	emit := func(name, kind string) {
+	declared := -1
+	emitAt := func(name, kind string, where int) {
 		if len(g.Flow) >= 400 {
 			g.Clipped = true
 			return
 		}
-		g.Flow = append(g.Flow, flowSite{file, line, stack[len(stack)-1].Name, name, kind})
+		g.Flow = append(g.Flow, flowSite{file, where, stack[len(stack)-1].Name, name, kind})
 	}
+	emit := func(name, kind string) { emitAt(name, kind, line) }
 	flush := func() {
 		if len(stack) == 0 || len(statement) == 0 {
 			return
@@ -96,6 +98,9 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 		branch = branch || st.branch > 0
 		at := -1
 		for i, w := range statement {
+			if i <= declared {
+				continue
+			}
 			if w == "=" && i > 0 && i+1 < len(statement) && statement[i+1] != "=" && !slices.Contains([]string{"!", "=", "<", ">"}, statement[i-1]) {
 				at = i
 				break
@@ -145,7 +150,7 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 				break
 			}
 		}
-		if verilog && at > 0 && left != symbol && slices.Contains(statement[:at], symbol) {
+		if verilog && at > 0 && declared < 0 && left != symbol && slices.Contains(statement[:at], symbol) {
 			emit(symbol, "read")
 		}
 		if left == symbol {
@@ -159,6 +164,9 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 			}
 			emit(left, kind)
 		} else if hit != "" {
+			if declared >= 0 && hit == symbol {
+				return
+			}
 			kind := "read"
 			if verilog && at < 0 && statement[len(statement)-1] == hit && slices.Contains([]string{"reg", "wire", "logic"}, statement[0]) {
 				kind = "declaration"
@@ -209,8 +217,11 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 		if newline && len(statement) > 0 && slices.Contains([]string{"=", "+", "-", "*", "/", ",", ".", "\\"}, statement[len(statement)-1]) {
 			newline = false
 		}
-		if boundary || newline || tok == ';' || tok == '{' || tok == '}' {
+		// Verilog braces can join multiple data words on one assignment.
+		block := !verilog && (tok == '{' || tok == '}')
+		if boundary || newline || tok == ';' || block {
 			flush()
+			declared = -1
 			statement = statement[:0]
 			if boundary {
 				nesting = 0
@@ -230,15 +241,23 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 		}
 		switch tok {
 		case '{':
-			braces++
+			if verilog {
+				nesting++
+			} else {
+				braces++
+			}
 		case '}':
-			braces = max(0, braces-1)
+			if verilog {
+				nesting = max(0, nesting-1)
+			} else {
+				braces = max(0, braces-1)
+			}
 		case '(', '[':
 			nesting++
 		case ')', ']':
 			nesting = max(0, nesting-1)
 		}
-		if tok != ';' && tok != '{' && tok != '}' && len(stack) > 0 {
+		if tok != ';' && !block && len(stack) > 0 {
 			// Treat a nonblocking assignment like '='. Keep '<=' as a
 			// comparison in conditions, indexes, arguments and returns.
 			if verilog && tok == '<' && s.Peek() == '=' && nesting == 0 && !slices.Contains(statement, "return") {
@@ -251,7 +270,14 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 			if len(statement) >= statementLimit {
 				return tooLarge
 			}
-			statement = append(statement, s.TokenText())
+			word := s.TokenText()
+			if verilog && word == symbol {
+				if _, ok := slices.BinarySearch(decls, s.Offset); ok {
+					declared = len(statement)
+					emitAt(symbol, "declaration", s.Line)
+				}
+			}
+			statement = append(statement, word)
 		}
 	}
 	flush()

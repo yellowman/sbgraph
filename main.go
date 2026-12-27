@@ -577,7 +577,7 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 			g.Excluded = append(g.Excluded, i)
 		}
 		if g.Location != nil {
-			if err := g.endpointSignals(i, f, req, part.Nodes); err != nil {
+			if err := g.endpointSignals(i, f, req, &part); err != nil {
 				return err
 			}
 		}
@@ -587,7 +587,7 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 				var u unit
 				text = u.scan(strings.ToLower(filepath.Ext(f.Path)), text, req)
 			}
-			if err := g.trace(i, text, req.Symbol, part.Nodes); err != nil {
+			if err := g.trace(i, text, req.Symbol, part.Nodes, part.units[0].VerilogDecls); err != nil {
 				return err
 			}
 			continue

@@ -132,6 +132,25 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			env.learn(n, kind, lang, data)
 		}
 		switch kind {
+		case "variable_decl_assignment", "net_decl_assignment", "port_identifier":
+			if lang == verilogLang && !g.namesOnly {
+				// Preserve source offsets for flow without retaining the tree.
+				// A named port connection is a use, not a declaration.
+				if kind == "port_identifier" {
+					p := n.Parent().Type()
+					if p != "ansi_port_declaration" && p != "list_of_port_identifiers" && p != "list_of_variable_port_identifiers" {
+						break
+					}
+				}
+				id := syntaxChild(n, 0)
+				if !id.IsNull() && id.Type() == "simple_identifier" && !id.IsMissing() {
+					u := &g.units[index]
+					if len(u.VerilogDecls) >= maxCalls {
+						return tooLarge
+					}
+					u.VerilogDecls = append(u.VerilogDecls, int(id.StartByte()))
+				}
+			}
 		case "impl_item":
 			owner = identifier(n.ChildByFieldName("type"), data)
 		case "class_definition", "class", "module", "class_declaration", "class_specifier", "struct_specifier", "namespace_definition", "interface_declaration", "record_declaration":

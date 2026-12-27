@@ -46,7 +46,7 @@ func parseEndpoint(path, top string) (*endpoint, error) {
 
 // The register spelling is a hypothesis. Keep only source declarations
 // and writes, and restrict these to the selected child after the join.
-func (g *graph) endpointSignals(i int, f file, r request, nodes []node) error {
+func (g *graph) endpointSignals(i int, f file, r request, source *graph) error {
 	ext := strings.ToLower(filepath.Ext(f.Path))
 	if extensions[ext] != verilogLang {
 		return nil
@@ -64,7 +64,7 @@ func (g *graph) endpointSignals(i int, f file, r request, nodes []node) error {
 			continue
 		}
 		part := graph{paths: g.paths}
-		if err := part.trace(i, text, symbol, nodes); err != nil {
+		if err := part.trace(i, text, symbol, source.Nodes, source.units[0].VerilogDecls); err != nil {
 			return err
 		}
 		g.Clipped = g.Clipped || part.Clipped

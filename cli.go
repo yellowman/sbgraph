@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-const version = "1.3.0"
+const version = "1.3.1"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY

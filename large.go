@@ -169,7 +169,7 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 			g.Excluded = append(g.Excluded, i)
 		}
 		if g.Location != nil {
-			if err := g.endpointSignals(i, f, r, part.Nodes); err != nil {
+			if err := g.endpointSignals(i, f, r, &part); err != nil {
 				return g, err
 			}
 		}
@@ -179,7 +179,7 @@ func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot) (
 				var u unit
 				text = u.scan(strings.ToLower(filepath.Ext(path)), text, r)
 			}
-			if err := g.trace(i, text, r.Symbol, part.Nodes); err != nil {
+			if err := g.trace(i, text, r.Symbol, part.Nodes, part.units[0].VerilogDecls); err != nil {
 				return g, err
 			}
 			continue
