@@ -12,7 +12,7 @@ import (
 type facts struct {
 	Unit       unit
 	Nodes      []node
-	Tags       [][3]int
+	Tags       [][5]int
 	Calls      []factCall
 	Pointers   map[string][]string
 	Unresolved int
@@ -34,7 +34,7 @@ func (g *graph) freeze(p *packer) []byte {
 	}
 	f := facts{Unit: g.units[0], Nodes: g.Nodes, Pointers: g.pointers, Unresolved: g.Unresolved}
 	for _, n := range g.Nodes {
-		tag := [3]int{int(n.lang), n.arity, 0}
+		tag := [5]int{int(n.lang), n.arity, 0, n.begin, n.stop}
 		if n.local {
 			tag[2] = 1
 		}
@@ -74,6 +74,10 @@ func (g *graph) restore(raw []byte) error {
 	g.pointers = f.Pointers
 	g.Unresolved = f.Unresolved
 	for i, t := range f.Tags {
+		if g.Nodes[i].Line < 1 || g.Nodes[i].End < g.Nodes[i].Line {
+			return tooLarge
+		}
+		g.Nodes[i].begin, g.Nodes[i].stop = t[3], t[4]
 		g.Nodes[i].lang = family(t[0])
 		g.Nodes[i].arity = t[1]
 		g.Nodes[i].local = t[2] != 0
@@ -90,7 +94,7 @@ func (g *graph) restore(raw []byte) error {
 const cacheLimit = 384 << 10
 
 func (g *graph) merge(part *graph, i int) error {
-	if len(g.Nodes)+len(part.Nodes) > maxSymbols || len(g.calls)+len(part.calls) > maxCalls {
+	if len(g.Nodes)+len(part.Nodes) > g.symbolLimit() || len(g.calls)+len(part.calls) > g.callLimit() {
 		return tooLarge
 	}
 	offset := len(g.Nodes)

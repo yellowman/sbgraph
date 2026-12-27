@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/scanner"
@@ -19,9 +20,23 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 		return nil
 	}
 	sorted := slices.Clone(nodes)
-	slices.SortStableFunc(sorted, func(a, b node) int { return a.Line - b.Line })
+	slices.SortStableFunc(sorted, func(a, b node) int {
+		if a.Line == b.Line {
+			return a.begin - b.begin
+		}
+		return a.Line - b.Line
+	})
 	var stack []node
-	var taints []map[string]bool
+	type state struct {
+		vars, aliases map[string]string
+		base, branch  int
+	}
+	var states []*state
+	ext := strings.ToLower(filepath.Ext(g.paths[file]))
+	hash := slices.Contains([]string{".py", ".pyi", ".pyw", ".rb", ".pl", ".pm", ".sh", ".bash"}, ext)
+	cLike := slices.Contains([]string{".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".metal", ".cu", ".cuh", ".java", ".cs"}, ext)
+	var nesting, braces int
+	var indent int
 	var statement []string
 	var line int
 	emit := func(name, kind string) {
@@ -35,7 +50,22 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 		if len(stack) == 0 || len(statement) == 0 {
 			return
 		}
-		vars := taints[len(stack)-1]
+		st := states[len(states)-1]
+		vars := st.vars
+		branch := braces > st.base+1
+		if hash && st.branch > 0 && indent <= st.branch {
+			st.branch = 0
+		}
+		for _, v := range statement {
+			switch v {
+			case "if", "else", "elif", "while", "for", "switch", "case", "match", "unless":
+				branch = true
+				if hash {
+					st.branch = indent
+				}
+			}
+		}
+		branch = branch || st.branch > 0
 		at := -1
 		for i, w := range statement {
 			if w == "=" && i > 0 && i+1 < len(statement) && statement[i+1] != "=" && !slices.Contains([]string{"!", "=", "<", ">"}, statement[i-1]) {
@@ -50,9 +80,34 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 				left = statement[at-2]
 			}
 		}
+		// Distinguish writing through a pointer from rebinding that pointer.
+		indirect := at >= 2 && statement[at-2] == "*" && st.aliases[left] != ""
+		if indirect {
+			left = st.aliases[left]
+		}
+		if at >= 2 && (statement[at-2] == "." || statement[at-2] == ">" || left == "]") {
+			left = ""
+		}
+		rhs := statement[at+1:]
+		if left != "" && !indirect && !branch {
+			delete(st.aliases, left)
+			if len(st.aliases) < 128 {
+				if len(rhs) == 2 && rhs[0] == "&" {
+					st.aliases[left] = rhs[1]
+				} else if len(rhs) == 1 && st.aliases[rhs[0]] != "" {
+					st.aliases[left] = st.aliases[rhs[0]]
+				}
+			}
+		}
 		hit := ""
-		for _, v := range statement[at+1:] {
-			if v == symbol || vars[v] {
+		for i, v := range rhs {
+			if i > 0 && rhs[i-1] == "." {
+				continue
+			}
+			if i > 0 && rhs[i-1] == "*" && st.aliases[v] != "" {
+				v = st.aliases[v]
+			}
+			if v == symbol || vars[v] != "" {
 				hit = v
 				break
 			}
@@ -60,8 +115,13 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 		if left == symbol {
 			emit(left, "write")
 		} else if left != "" && hit != "" && len(vars) < 128 {
-			vars[left] = true
-			emit(left, "depends on "+hit)
+			kind := "depends on " + hit
+			vars[left] = "yes"
+			if branch || vars[hit] == "maybe" {
+				vars[left] = "maybe"
+				kind = "may depend on " + hit
+			}
+			emit(left, kind)
 		} else if hit != "" {
 			kind := "read"
 			if slices.Contains(statement, "return") {
@@ -69,33 +129,77 @@ func (g *graph) trace(file int, text, symbol string, nodes []node) error {
 			} else if slices.Contains(statement, "(") {
 				kind = "parameter or argument"
 			}
+			if vars[hit] == "maybe" {
+				kind = "possible " + kind
+			}
 			emit(hit, kind)
 		}
 		if hit == "" && left != "" {
-			delete(vars, left)
+			if branch && vars[left] != "" {
+				vars[left] = "maybe"
+			} else {
+				delete(vars, left)
+			}
 		}
 	}
 	var s scanner.Scanner
 	s.Init(strings.NewReader(text))
 	s.Error = func(*scanner.Scanner, string) {}
+	skip := 0
 	for tok := s.Scan(); tok != scanner.EOF; tok = s.Scan() {
-		if s.Line != line || tok == ';' || tok == '{' || tok == '}' {
+		if s.Line <= skip {
+			continue
+		}
+		if hash && tok == '#' {
+			skip = s.Line
+			continue
+		}
+		end := func(n node) bool {
+			if n.stop > 0 {
+				return n.stop <= s.Offset
+			}
+			return n.End < s.Line
+		}
+		start := func(n node) bool { return n.Line < s.Line || n.Line == s.Line && n.begin <= s.Offset }
+		boundary := (len(stack) > 0 && end(stack[len(stack)-1])) || (len(sorted) > 0 && start(sorted[0]))
+		newline := s.Line != line && nesting == 0 && !cLike
+		if newline && len(statement) > 0 && slices.Contains([]string{"=", "+", "-", "*", "/", ",", ".", "\\"}, statement[len(statement)-1]) {
+			newline = false
+		}
+		if boundary || newline || tok == ';' || tok == '{' || tok == '}' {
 			flush()
 			statement = statement[:0]
-			line = s.Line
-			for len(stack) > 0 && stack[len(stack)-1].End < line {
-				stack = stack[:len(stack)-1]
-				taints = taints[:len(taints)-1]
+			if boundary {
+				nesting = 0
 			}
-			for len(sorted) > 0 && sorted[0].Line <= line {
-				if sorted[0].End >= line && sorted[0].Name != "<module>" {
-					stack = append(stack, sorted[0])
-					taints = append(taints, map[string]bool{})
-				}
+			for len(stack) > 0 && end(stack[len(stack)-1]) {
+				stack = stack[:len(stack)-1]
+				states = states[:len(states)-1]
+			}
+			for len(sorted) > 0 && start(sorted[0]) {
+				n := sorted[0]
 				sorted = sorted[1:]
+				if !end(n) && n.Name != "<module>" {
+					stack = append(stack, n)
+					states = append(states, &state{map[string]string{}, map[string]string{}, braces, 0})
+				}
 			}
 		}
+		switch tok {
+		case '{':
+			braces++
+		case '}':
+			braces = max(0, braces-1)
+		case '(', '[':
+			nesting++
+		case ')', ']':
+			nesting = max(0, nesting-1)
+		}
 		if tok != ';' && tok != '{' && tok != '}' && len(stack) > 0 {
+			if len(statement) == 0 {
+				line = s.Line
+				indent = s.Column
+			}
 			if len(statement) >= 4096 {
 				return tooLarge
 			}

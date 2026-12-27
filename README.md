@@ -2,7 +2,7 @@
 
 Find definitions, trace callers and inspect a change across a source tree.
 sbgraph builds the graph in memory and writes text or JSON to stdout. It
-does not run the project, create an index on disk or contact a server.
+never executes project code or contacts a server. Disk caching is opt-in.
 
 ## Build
 
@@ -22,6 +22,13 @@ go install .
 
 ```sh
 sbgraph outline
+sbgraph search 'save row'
+sbgraph -limit 2 -depth 3 explore Store.save
+sbgraph -root /usr/src/sys callers uvn_get
+sbgraph -root /usr/src/sys query pmap_enter
+cache=$(mktemp -d)
+sbgraph -cache "$cache" -stats explore parse
+sbgraph -cache "$cache" -stats callers parse
 sbgraph -root src query parse
 sbgraph callers parse
 sbgraph -json callees main
@@ -40,14 +47,28 @@ while text queries also print source. An empty result is a successful lookup.
 Invalid requests and size limits exit with status 2. Timeouts exit with 124.
 
 The directory reader skips symlinks, VCS metadata and common dependency and
-output directories. It stops above 50,000 directory entries, 2,048 source files
-or 32 MB of source. Run inside a sandbox when reading untrusted projects.
+output directories. Run inside a sandbox when reading untrusted projects.
+
+Search ranks exact names first, then case and word matches, prefixes,
+substrings and terms distributed across name, owner and path. Search returns
+10 hits by default and explore returns three. Use `-limit` for up to 50.
+Explore prints source excerpts and up to eight distinct paths in each
+direction per result, two hops deep by default and four at most.
+Without a cache, query and search scan one file at a time.
+
+Use a private directory (0700) per project for `-cache`. Each command hashes
+current contents, paths, defines and parser version, reuses up to 24 MiB of
+compressed parse facts, removes stale entries and resolves links again.
+Treat the cache as private source data. Delete it whenever you like.
+`-stats` reports reuse on stderr. Large trees can exceed the cache and
+will reparse the remaining files.
 
 ## Coverage
 
 | Input | Reader |
 | --- | --- |
 | C and C headers | Token scanner, including static inline header candidates |
+| Metal (.metal), CUDA (.cu, .cuh) | C++ grammar with GPU qualifiers and launch configuration masked. Preserves locations and kernel calls. Launch configuration expressions and host API dispatch are outside the graph. |
 | C++, JavaScript (including JSX, MJS and CJS), Java | Tree-sitter |
 | Python, Ruby, Perl, Ada, Fortran | Tree-sitter |
 | TypeScript and TSX, Rust, C#, PHP, Kotlin, Lua, Bash, Zig | Tree-sitter |
@@ -75,7 +96,9 @@ A graph with no matching edge cannot prove the absence of a call.
 
 Swift uses [tree-sitter-swift 0.7.4](https://github.com/alex-pinkus/tree-sitter-swift/tree/0.7.4-with-generated-files)
 (MIT). The Go module replacement points the binding and its test import at
-the same generated release. Keep the raw-string and method tests when updating.
+the same generated release. Some C compilers warn about `TOKEN_COUNT`
+in this dependency. The binding includes the generated parser first (229
+tokens), then the scanner (34 external tokens). Each uses its own count. Keep the raw-string and method tests when updating.
 
 Direct C function-pointer parameters use the observed argument position.
 Python lookup follows single base classes for up to 32 steps. Go interface
@@ -96,6 +119,8 @@ below correspond to stream fields `Defines` (map from name to boolean),
 
 | Example tool arguments | Result |
 | --- | --- |
+| `{"action":"search","symbol":"save row"}` | Ranked matches across names, owners and paths |
+| `{"action":"explore","symbol":"Store.save"}` | Best matches with incoming and outgoing call paths. The CLI and Sourcebook add source excerpts. |
 | `{"action":"dependencies","path":"src/main.c"}` | Direct incoming and outgoing file links from imports, includes and resolved calls within the index |
 | `{"action":"flow","symbol":"value","path":"src/main.c"}` | Reads, writes, simple derived variables, arguments and returns with source lines |
 | `{"action":"impact","symbol":"save","depth":8}` | Direct and indirect callers, with cycle detection |
@@ -113,18 +138,24 @@ Receiver, constructor, callback and macro labels describe inferences. A
 by-name match alone has no type guarantee. Ambiguous targets, unverified
 headers and unknown receivers deserve a source check.
 
-Flow follows simple assignments within a function, in source order, up to
-128 derived names and 400 sites. Reassignment ends a dependency. Branches,
-heap aliases, multiline expressions, same-line functions, comments and
-language-specific syntax can mislead the token scan. No whole-program
-data-flow or runtime ordering is implied. SQL and HDL edges can represent
+Flow tracks up to 128 derived names and 400 sites. The scanner uses function
+byte ranges for C, Go and Tree-sitter functions, joins continued expressions
+and skips common comments. It follows simple address assignments and copied
+pointers. Conditional overwrites can leave a possible dependency. This is
+a local estimate. Branch merges, heap objects, shadowed variables, macros,
+language-specific literals and writes through calls can still be inaccurate.
+SQL and HDL edges can represent
 structural references. The HDL readers do not elaborate a design.
 
 ## Execution
 
-The standalone command indexes up to 2,048 files, 32 MB of source,
-80,000 definitions, 400,000 calls and 250,000 edges in 75 seconds.
-The JSON graph has a 4 MiB output cap. Queries and outlines skip edge
+The directory command accepts 32,768 supported files, 50,000 entries,
+1 GiB of source, 32 MB per file, 600,000 definitions, five million calls
+and four million edges. Its deadline is 300 seconds. Per-file parser
+limits still apply. A full kernel graph may require over 1 GiB of RAM.
+Use `-bounded` as the first option for the sandbox profile also used by
+`--stream` (2,048 files, 32 MB, 80,000 definitions, 400,000 calls,
+250,000 edges, 4 MiB of JSON and 75 seconds). Queries and outlines skip edge
 construction. A malformed Go file is named and skipped when usable files
 remain. Narrow the root if a limit is reached.
 

@@ -7,6 +7,7 @@ import (
 
 // Traverse incoming edges only to the requested depth. IDs mark first discovery.
 type request struct {
+	Limit          int
 	Action, Symbol string
 	Defines        map[string]bool
 	Depth          int
@@ -14,6 +15,10 @@ type request struct {
 }
 
 func (g *graph) project(r request) {
+	if r.Action == "search" || r.Action == "explore" {
+		g.discover(r)
+		return
+	}
 	if r.Action == "" || r.Action == "outline" {
 		return
 	}
@@ -75,7 +80,7 @@ type ref struct {
 }
 
 func (g *graph) annotated(from, line int, name string, h ref) {
-	if name == "" || g.namesOnly || len(g.calls) > maxCalls {
+	if name == "" || g.namesOnly || len(g.calls) > g.callLimit() {
 		return
 	}
 	if h != (ref{}) {
@@ -116,7 +121,7 @@ func (g *graph) link(r request) error {
 		k := key(n.lang, n.Name)
 		byName[k] = append(byName[k], id)
 	}
-	budget := maxEdges * 4
+	budget := g.edgeLimit() * 8
 	for pos, c := range g.calls {
 		from := g.Nodes[c.from]
 		info := g.refs[pos]
@@ -227,7 +232,7 @@ func (g *graph) link(r request) error {
 			if rank(g.Nodes[id]) != best {
 				continue
 			}
-			if len(g.Edges) >= maxEdges {
+			if len(g.Edges) >= g.edgeLimit() {
 				return tooLarge
 			}
 			why := info.why
@@ -274,7 +279,7 @@ func (g *graph) bind(field, target string) {
 		g.pointers = map[string][]string{}
 	}
 	list := g.pointers[field]
-	if len(list) >= 64 || len(g.pointers) >= maxCalls {
+	if len(list) >= 64 || len(g.pointers) >= g.callLimit() {
 		g.Unresolved++
 		return
 	}
@@ -301,7 +306,7 @@ func (g *graph) expandBindings() error {
 			continue
 		}
 		for _, target := range targets {
-			if len(g.calls) >= maxCalls {
+			if len(g.calls) >= g.callLimit() {
 				return tooLarge
 			}
 			g.annotated(c.from, c.line, target, ref{why: "pointer"})

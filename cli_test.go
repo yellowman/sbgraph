@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCommand(t *testing.T) {
@@ -20,7 +21,7 @@ func TestCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ args, want string }{
-		{"callers leaf", "b.py:2 top"}, {"callees top", "a.py:1 leaf"}, {"query leaf", "return x+1"}, {"dependencies", "b.py -> a.py"}, {"-json impact leaf", `"Paths":["a.py","b.py"]`}, {"outline", "a.py:1 leaf"}, {"flow x", "[return]"},
+		{"-bounded query leaf", "return x+1"}, {"-bounded search LEAF", "a.py:1 leaf"}, {"callers leaf", "b.py:2 top"}, {"callees top", "a.py:1 leaf"}, {"query leaf", "return x+1"}, {"dependencies", "b.py -> a.py"}, {"-json impact leaf", `"Paths":["a.py","b.py"]`}, {"outline", "a.py:1 leaf"}, {"flow x", "[return]"},
 	} {
 		var buf bytes.Buffer
 		if err := cli(append([]string{"-root", dir}, strings.Fields(tc.args)...), &buf); err != nil || !strings.Contains(buf.String(), tc.want) || strings.Contains(buf.String(), "ignored.py") {
@@ -42,5 +43,50 @@ func TestDirectoryBeyondTwoHundredFiles(t *testing.T) {
 	var buf bytes.Buffer
 	if err := cli([]string{"-root", dir, "query", "last"}, &buf); err != nil || !strings.Contains(buf.String(), "z.py:1") {
 		t.Fatalf("%v: %s", err, buf.String())
+	}
+}
+
+func TestIncrementalDiscovery(t *testing.T) {
+	root := t.TempDir()
+	cache := t.TempDir()
+	os.Chmod(cache, 0700)
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("a.py", "def save_row(): return 1\ndef save_row_copy(): pass")
+	write("b.py", "def mid(): return save_row()\ndef top(): return mid()")
+	runCLI := func(action, query string) string {
+		var buf bytes.Buffer
+		if err := cli([]string{"-root", root, "-cache", cache, action, query}, &buf); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+	if text := runCLI("search", "save row"); !strings.HasPrefix(text, "a.py:1 save_row [rank 90]") {
+		t.Fatal(text)
+	}
+	cold := runCLI("explore", "save_row")
+	if !strings.Contains(cold, "return 1") || !strings.Contains(cold, "b.py:2 top") || cold != runCLI("explore", "save_row") {
+		t.Fatal(cold)
+	}
+	stamp := time.Unix(1, 0)
+	b := filepath.Join(root, "b.py")
+	os.Chtimes(b, stamp, stamp)
+	write("b.py", "def mid(): return save_row()\ndef alt(): return mid()")
+	os.Chtimes(b, stamp, stamp)
+	if text := runCLI("explore", "save_row"); !strings.Contains(text, "b.py:2 alt") || strings.Contains(text, "b.py:2 top") {
+		t.Fatal(text)
+	}
+	os.Remove(b)
+	if text := runCLI("explore", "save_row"); strings.Contains(text, "b.py") {
+		t.Fatal(text)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "sbgraph.cache"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if text := runCLI("query", "save_row"); !strings.Contains(text, "return 1") {
+		t.Fatal(text)
 	}
 }

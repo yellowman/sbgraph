@@ -7,20 +7,23 @@ import (
 )
 
 var examples = map[string]string{
-	"input.js":   "export const leaf=()=>42; function top(){ return leaf(); }",
-	"input.cpp":  "namespace lib { struct A { int leaf(){ return 1; } int top() const {return this->leaf();} }; }",
-	"input.java": "class T { int leaf(){return 1;} int top() { return leaf(); } }",
-	"input.adb":  "procedure Leaf is begin null; end Leaf;\nprocedure Top is begin LEAF; end Top;",
-	"input.f90":  "subroutine Leaf()\nend subroutine\nsubroutine Top()\ncall LEAF()\nend subroutine\n",
-	"input.pl":   "sub leaf { 1; } sub top { leaf(); }",
-	"input.rb":   "class A\n def leaf\n 1\n end\n def top\n leaf()\n end\nend",
-	"input.py":   "def leaf(): return 1\ndef top(): return leaf()",
-	"input.asm":  "leaf PROC\n ret\nleaf ENDP\ntop PROC\n call leaf\n call rax\ntop ENDP",
-	"input.S":    ".text\nleaf:\n ret\ntop:\n.Lloop:\n callq leaf@PLT\n call *%rax\n",
-	"input.nasm": "global top\nleaf:\n ret\ntop:\n.loop:\n call leaf ; call leaf\n",
-	"arm.s":      "leaf: ret\ntop: bl leaf\n blr x0",
-	"riscv.s":    "leaf: ret\ntop: jal ra, leaf\n",
-	"plan9.s":    "TEXT ·leaf(SB),$0\n RET\nTEXT ·top(SB),$0\n CALL ·leaf(SB)",
+	"input.metal": "float leaf(float x){return x;} kernel void top(device float *x [[buffer(0)]], uint i [[thread_position_in_grid]]) { x[i]=leaf(x[i]); }",
+	"input.cu":    "__global__ void leaf(int *x){x[threadIdx.x]=2;} void top(int *x){leaf<<<1,32>>>(x);}",
+	"input.cuh":   "__device__ float leaf(float x){return x;} __global__ void top(float *x){*x=leaf(*x);}",
+	"input.js":    "export const leaf=()=>42; function top(){ return leaf(); }",
+	"input.cpp":   "namespace lib { struct A { int leaf(){ return 1; } int top() const {return this->leaf();} }; }",
+	"input.java":  "class T { int leaf(){return 1;} int top() { return leaf(); } }",
+	"input.adb":   "procedure Leaf is begin null; end Leaf;\nprocedure Top is begin LEAF; end Top;",
+	"input.f90":   "subroutine Leaf()\nend subroutine\nsubroutine Top()\ncall LEAF()\nend subroutine\n",
+	"input.pl":    "sub leaf { 1; } sub top { leaf(); }",
+	"input.rb":    "class A\n def leaf\n 1\n end\n def top\n leaf()\n end\nend",
+	"input.py":    "def leaf(): return 1\ndef top(): return leaf()",
+	"input.asm":   "leaf PROC\n ret\nleaf ENDP\ntop PROC\n call leaf\n call rax\ntop ENDP",
+	"input.S":     ".text\nleaf:\n ret\ntop:\n.Lloop:\n callq leaf@PLT\n call *%rax\n",
+	"input.nasm":  "global top\nleaf:\n ret\ntop:\n.loop:\n call leaf ; call leaf\n",
+	"arm.s":       "leaf: ret\ntop: bl leaf\n blr x0",
+	"riscv.s":     "leaf: ret\ntop: jal ra, leaf\n",
+	"plan9.s":     "TEXT ·leaf(SB),$0\n RET\nTEXT ·top(SB),$0\n CALL ·leaf(SB)",
 }
 
 func check(t *testing.T, fs ...file) graph {
@@ -174,5 +177,16 @@ func send(_ animal: Cat) {
 		if e[1] != 0 || e[2] != []int{3, 6, 10}[i] {
 			t.Fatalf("%+v", g)
 		}
+	}
+}
+
+func TestGPUCrossFile(t *testing.T) {
+	g := check(t, file{"helpers.cuh", "__host__ __device__ inline float scale(float x){return x*2;}"}, file{"gpu.cu", "#include \"helpers.cuh\"\n__global__ void fill(float *x){x[0]=scale(1);}\nvoid run(float *x){fill<<<1,\n32>>>(x);}"})
+	if len(g.Nodes) != 3 || len(g.Edges) != 2 || g.Nodes[2].Line != 3 {
+		t.Fatalf("%+v", g)
+	}
+	g = check(t, file{"draw.metal", "#include <metal_stdlib>\nusing namespace metal;\nfloat4 tint(float4 c){return c;}\nvertex float4 pos(uint vid [[vertex_id]]){return tint(float4(1));}\nfragment float4 color(float4 p [[stage_in]]){return tint(p);}"})
+	if len(g.Nodes) != 3 || len(g.Edges) != 2 || g.Nodes[2].Line != 5 {
+		t.Fatalf("%+v", g)
 	}
 }

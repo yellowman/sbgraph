@@ -240,7 +240,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 					env.parameters(n, lang, name, data)
 				}
 			}
-			g.Nodes = append(g.Nodes, node{File: index, Line: int(n.StartPoint().Row) + 1, End: int(n.EndPoint().Row) + 1, Name: name, local: local, lang: lang, Owner: owner})
+			g.Nodes = append(g.Nodes, node{File: index, begin: int(n.StartByte()), stop: int(n.EndByte()), Line: int(n.StartPoint().Row) + 1, End: int(n.EndPoint().Row) + 1, Name: name, local: local, lang: lang, Owner: owner})
 			if lang == sqlLang || lang == verilogLang || lang == vhdlLang {
 				g.Nodes[active].Kind = kind
 			}

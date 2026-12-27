@@ -37,7 +37,7 @@ func (u *unit) scan(ext, text string, flags map[string]bool) string {
 	var stack []arm
 	enabled := true
 	var b strings.Builder
-	filter := len(flags) > 0 && (ext == ".c" || ext == ".h" || ext == ".cpp" || ext == ".cc" || ext == ".hpp" || ext == ".cxx" || ext == ".hxx" || ext == ".hh" || ext == ".s")
+	filter := len(flags) > 0 && (ext == ".c" || ext == ".h" || ext == ".cu" || ext == ".cuh" || ext == ".metal" || ext == ".cpp" || ext == ".cc" || ext == ".hpp" || ext == ".cxx" || ext == ".hxx" || ext == ".hh" || ext == ".s")
 	for raw := range strings.SplitAfterSeq(text, "\n") {
 		line := strings.TrimSpace(raw)
 		if ext == ".go" && len(flags) > 0 && constraint.IsGoBuild(line) {
@@ -99,9 +99,9 @@ func (u *unit) scan(ext, text string, flags map[string]bool) string {
 			continue
 		}
 		if m := include.FindStringSubmatch(line); m != nil {
-			u.Imports = append(u.Imports, m[1])
+			u.Imports = append(u.Imports, strings.Clone(m[1]))
 		} else if m := macro.FindStringSubmatch(line); m != nil {
-			put(&u.Macros, m[1], m[2])
+			put(&u.Macros, strings.Clone(m[1]), strings.Clone(m[2]))
 		} else if m := imported.FindStringSubmatch(line); m != nil {
 			v := m[1]
 			if ext == ".py" || ext == ".java" {
@@ -124,10 +124,11 @@ func (u *unit) scan(ext, text string, flags map[string]bool) string {
 
 // Prefer a local file, then ordered include directories. A suffix-only
 // match can have multiple candidates when an archive contains several trees.
-func (g *graph) dependency(from int, dep string, dirs []string, seen map[int]bool) {
+func (g *graph) dependency(index map[string][]int, from int, dep string, dirs []string, seen map[int]bool) {
 	match := func(name string, suffix, modules bool) bool {
 		found := false
-		for j, p := range g.paths {
+		for _, j := range index[filepath.Base(name)] {
+			p := g.paths[j]
 			if g.units[j].Excluded || j == from {
 				continue
 			}
@@ -151,10 +152,23 @@ func (g *graph) dependency(from int, dep string, dirs []string, seen map[int]boo
 }
 
 func (g *graph) prepare(r request) {
+	index := map[string][]int{}
+	macros := map[string][]int{}
+	for i, path := range g.paths {
+		a, b := filepath.Base(path), filepath.Base(g.modules[i])
+		index[a] = append(index[a], i)
+		if a != b {
+			index[b] = append(index[b], i)
+		}
+		for k := range g.units[i].Macros {
+			macros[k] = append(macros[k], i)
+		}
+	}
+
 	for i, u := range g.units {
 		seen := map[int]bool{}
 		for _, dep := range u.Imports {
-			g.dependency(i, dep, r.IncludePaths, seen)
+			g.dependency(index, i, dep, r.IncludePaths, seen)
 		}
 		if r.Action == "dependencies" {
 			for j := range g.paths {
@@ -167,12 +181,18 @@ func (g *graph) prepare(r request) {
 	}
 	// Only C-family macro and header lookup needs transitive visibility.
 	// Traverse reachable includes, never the full file-by-file matrix.
+	direct := make([][]int, len(g.units))
+	for i, u := range g.units {
+		for j := range u.visible {
+			direct[i] = append(direct[i], j)
+		}
+	}
 	for i, u := range g.units {
 		if len(u.visible) == 0 {
 			continue
 		}
 		switch strings.ToLower(filepath.Ext(g.paths[i])) {
-		case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".s":
+		case ".c", ".h", ".cc", ".cu", ".cuh", ".metal", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".s":
 		default:
 			continue
 		}
@@ -181,7 +201,7 @@ func (g *graph) prepare(r request) {
 			todo = append(todo, j)
 		}
 		for at := 0; at < len(todo); at++ {
-			for j := range g.units[todo[at]].visible {
+			for _, j := range direct[todo[at]] {
 				if !u.visible[j] {
 					u.visible[j] = true
 					todo = append(todo, j)
@@ -198,7 +218,10 @@ func (g *graph) prepare(r request) {
 		for range 12 {
 			next := u.Macros[g.calls[i].name]
 			if next == "" {
-				for j := range u.visible {
+				for _, j := range macros[g.calls[i].name] {
+					if !u.visible[j] {
+						continue
+					}
 					if v := g.units[j].Macros[g.calls[i].name]; v != "" {
 						if next != "" && next != v {
 							next = ""

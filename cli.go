@@ -13,20 +13,25 @@ import (
 	"strings"
 )
 
-const version = "1.0.1"
+const version = "1.1.0"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] query|callers|callees|impact|flow SYMBOL
+sbgraph [options] search|explore QUERY
 sbgraph --stream    read newline-separated JSON packets from stdin
-Options: -root DIR  -json  -depth 1..12  -D NAME  -U NAME  -I DIR  -version`
+Options: -root DIR  -bounded  -json  -cache DIR  -stats  -limit N  -depth 1..12  -D NAME  -U NAME  -I DIR  -version`
 
 func cli(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("sbgraph", flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprintln(out, usage) }
 	root := fs.String("root", ".", "source directory")
+	bounded := fs.Bool("bounded", false, "use sandbox graph limits")
 	raw := fs.Bool("json", false, "write JSON")
 	ver := fs.Bool("version", false, "print version")
+	cacheDir := fs.String("cache", "", "private cache directory")
+	stats := fs.Bool("stats", false, "report cache hits to stderr")
 	req := request{Defines: map[string]bool{}}
-	fs.IntVar(&req.Depth, "depth", 5, "impact depth")
+	fs.IntVar(&req.Limit, "limit", 0, "ranked result limit")
+	fs.IntVar(&req.Depth, "depth", 0, "impact depth")
 	fs.Func("D", "defined flag", func(v string) error { req.Defines[v] = true; return nil })
 	fs.Func("U", "undefined flag", func(v string) error { req.Defines[v] = false; return nil })
 	fs.Func("I", "include directory", func(v string) error {
@@ -48,7 +53,10 @@ func cli(args []string, out io.Writer) error {
 	}
 	req.Action = fs.Arg(0)
 	req.Symbol = fs.Arg(1)
-	if req.Depth < 1 || req.Depth > 12 {
+	if req.Limit < 0 || req.Limit > 50 {
+		return errors.New("limit must be between 1 and 50")
+	}
+	if req.Depth < 0 || req.Depth > 12 {
 		return errors.New("depth must be 1 to 12")
 	}
 	switch req.Action {
@@ -56,7 +64,7 @@ func cli(args []string, out io.Writer) error {
 		if fs.NArg() != 1 {
 			return errors.New(usage)
 		}
-	case "query", "callers", "callees", "impact", "flow":
+	case "search", "explore", "query", "callers", "callees", "impact", "flow":
 		if fs.NArg() != 2 || req.Symbol == "" || len(req.Symbol) > 256 {
 			return errors.New(usage)
 		}
@@ -68,27 +76,79 @@ func cli(args []string, out io.Writer) error {
 		return err
 	}
 	defer dir.Close()
-	paths, err := sources(dir)
+	capFiles := 32768
+	if *bounded {
+		capFiles = maxFiles
+	}
+	paths, err := sources(dir, capFiles)
 	if err != nil {
 		return err
 	}
 	if len(paths) == 0 {
 		return errors.New("no supported files")
 	}
-	// Keep the directory reader and the stream protocol on the same index path.
-	reader, writer := io.Pipe()
-	done := make(chan struct{})
-	go func() { defer close(done); writer.CloseWithError(feed(dir, paths, req, writer)) }()
-	var buf bytes.Buffer
-	err = run(reader, &buf)
-	reader.Close()
-	<-done
-	if err != nil {
-		return err
-	}
 	var g graph
-	if err = json.Unmarshal(buf.Bytes(), &g); err != nil {
-		return err
+	if !*bounded && *cacheDir == "" && (req.Action == "query" || req.Action == "search") {
+		g, err = definitions(dir, paths, req)
+		if err != nil {
+			return err
+		}
+	} else {
+		// The bounded profile also enforces the stream output ceiling.
+		cache, err := loadSnapshot(*cacheDir, *root, req)
+		if err != nil {
+			return err
+		}
+		if !*bounded {
+			g, err = directoryGraph(dir, paths, req, cache)
+			if err != nil {
+				return err
+			}
+		} else {
+			reader, writer := io.Pipe()
+			done := make(chan struct{})
+			go func() { defer close(done); writer.CloseWithError(feed(dir, paths, req, writer)) }()
+			var buf bytes.Buffer
+			err = runIndex(reader, &buf, cache)
+			reader.Close()
+			<-done
+			if err != nil {
+				return err
+			}
+			if err = json.Unmarshal(buf.Bytes(), &g); err != nil {
+				return err
+			}
+		}
+		if cache != nil {
+			if err := cache.save(); err != nil {
+				return err
+			}
+			if *stats {
+				fmt.Fprintf(os.Stderr, "reused %d, parsed %d, compressed %d bytes\n", cache.hits, cache.misses, cache.used)
+			}
+		}
+	}
+	if req.Action == "explore" {
+		for i, m := range g.Matches {
+			n := m.Definition
+			data, err := readSource(dir, paths[n.File], maxBytes)
+			if err != nil {
+				return err
+			}
+			lines := bytes.Split(data, []byte("\n"))
+			var b strings.Builder
+			for j := n.Line; j <= n.End && j <= len(lines); j++ {
+				if j < 1 {
+					return errors.New("invalid line")
+				}
+				if j-n.Line >= 48 || b.Len() > 3200 {
+					b.WriteString("[truncated]\n")
+					break
+				}
+				fmt.Fprintf(&b, "%d %.400s\n", j, lines[j-1])
+			}
+			g.Matches[i].Source = b.String()
+		}
 	}
 	if *raw {
 		return json.NewEncoder(out).Encode(struct {
@@ -105,12 +165,12 @@ func supported(path string) bool {
 		return true
 	}
 	switch ext {
-	case ".c", ".h", ".go", ".js", ".jsx", ".mjs", ".cjs", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl", ".py", ".pyw", ".pyi", ".rb", ".rake", ".gemspec", ".pl", ".pm", ".t", ".psgi", ".ads", ".adb", ".ada", ".f", ".for", ".ftn", ".f77", ".f90", ".f95", ".f03", ".f08", ".f18", ".java", ".s", ".asm", ".nasm", ".masm", ".gas", ".inc", ".sx":
+	case ".c", ".h", ".go", ".js", ".jsx", ".mjs", ".cjs", ".cu", ".cuh", ".metal", ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl", ".py", ".pyw", ".pyi", ".rb", ".rake", ".gemspec", ".pl", ".pm", ".t", ".psgi", ".ads", ".adb", ".ada", ".f", ".for", ".ftn", ".f77", ".f90", ".f95", ".f03", ".f08", ".f18", ".java", ".s", ".asm", ".nasm", ".masm", ".gas", ".inc", ".sx":
 		return true
 	}
 	return false
 }
-func sources(root *os.Root) ([]string, error) {
+func sources(root *os.Root, capFiles int) ([]string, error) {
 	var paths []string
 	dirs := []string{"."}
 	visited := 0
@@ -143,7 +203,7 @@ func sources(root *os.Root) ([]string, error) {
 				dirs = append(dirs, name)
 			} else if e.Type().IsRegular() && supported(name) {
 				paths = append(paths, name)
-				if len(paths) > maxFiles {
+				if len(paths) > capFiles {
 					return nil, tooLarge
 				}
 			}
@@ -209,6 +269,27 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 	}
 	found := false
 	switch r.Action {
+	case "search", "explore":
+		for _, m := range g.Matches {
+			found = true
+			fmt.Fprintf(out, "%s [rank %d]\n", label(m.Definition), m.Score)
+			fmt.Fprint(out, m.Source)
+			for _, group := range [][][]hop{m.Incoming, m.Outgoing} {
+				for _, route := range group {
+					fmt.Fprint(out, label(route[0].From))
+					for _, h := range route {
+						fmt.Fprintf(out, " --%d [%s]--> %s", h.Line, h.Evidence, label(h.To))
+					}
+					fmt.Fprintln(out)
+				}
+			}
+		}
+		if g.Total > len(g.Matches) {
+			fmt.Fprintf(out, "%d more matches\n", g.Total-len(g.Matches))
+		}
+		if g.Clipped {
+			fmt.Fprintln(out, "[additional paths omitted]")
+		}
 	case "dependencies":
 		for _, e := range g.Dependencies {
 			fmt.Fprintln(out, paths[e[0]], "->", paths[e[1]])

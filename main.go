@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"text/scanner"
 	"time"
@@ -41,6 +42,7 @@ const (
 )
 
 type node struct {
+	begin, stop     int
 	Signature       string `json:",omitempty"`
 	File, Line, End int
 	Name            string
@@ -55,6 +57,8 @@ type call struct {
 	name       string
 }
 type graph struct {
+	Matches      []match        `json:",omitempty"`
+	Total        int            `json:",omitempty"`
 	Flow         []flowSite     `json:",omitempty"`
 	Clipped      bool           `json:",omitempty"`
 	Cache        map[int][]byte `json:",omitempty"`
@@ -70,6 +74,7 @@ type graph struct {
 	refs         map[int]ref
 	Hints        map[int]string `json:",omitempty"`
 	Unresolved   int            `json:",omitempty"`
+	large        bool
 	namesOnly    bool
 	pointers     map[string][]string
 }
@@ -77,7 +82,7 @@ type graph struct {
 var tooLarge = errors.New("graph limit exceeded")
 
 func (g *graph) addCall(from, line int, name string) {
-	if !g.namesOnly && len(g.calls) <= maxCalls {
+	if !g.namesOnly && len(g.calls) <= g.callLimit() {
 		g.calls = append(g.calls, call{from, line, name})
 	}
 }
@@ -116,6 +121,7 @@ func (g *graph) readC(index int, text string) error {
 	params := map[string]string{}
 	var param uint32
 	var args []cArgs
+	var begin, prevOffset int
 	var line, start, depth, parens, body, skip int
 	var local, assigned bool
 	lines := strings.Split(text, "\n")
@@ -209,6 +215,7 @@ func (g *graph) readC(index int, text string) error {
 						clear(params)
 						param = 0
 						name, start = prev, line
+						begin = prevOffset
 					}
 				}
 				parens++
@@ -226,7 +233,7 @@ func (g *graph) readC(index int, text string) error {
 					clear(aliases)
 					args = args[:0]
 					body = len(g.Nodes)
-					g.Nodes = append(g.Nodes, node{File: index, Line: start, Name: name, local: local, lang: native})
+					g.Nodes = append(g.Nodes, node{File: index, Line: start, begin: begin, Name: name, local: local, lang: native})
 				}
 				name = ""
 				local = false
@@ -262,6 +269,7 @@ func (g *graph) readC(index int, text string) error {
 				depth--
 				if depth == 0 && body >= 0 {
 					g.Nodes[body].End = s.Line
+					g.Nodes[body].stop = s.Offset + 1
 					clear(types)
 
 				}
@@ -289,6 +297,7 @@ func (g *graph) readC(index int, text string) error {
 		line = 0
 		if tok == scanner.Ident {
 			line = s.Line
+			prevOffset = s.Offset
 		}
 	}
 	if depth > 0 && body >= 0 {
@@ -332,7 +341,7 @@ func (g *graph) readGo(index int, text string) error {
 			return tooLarge
 		}
 		id := len(g.Nodes)
-		g.Nodes = append(g.Nodes, node{File: index, Line: fs.PositionFor(fn.Pos(), false).Line, End: fs.PositionFor(fn.End(), false).Line, Name: fn.Name.Name, lang: golang})
+		g.Nodes = append(g.Nodes, node{File: index, begin: fs.PositionFor(fn.Pos(), false).Offset, stop: fs.PositionFor(fn.End(), false).Offset, Line: fs.PositionFor(fn.Pos(), false).Line, End: fs.PositionFor(fn.End(), false).Line, Name: fn.Name.Name, lang: golang})
 		types := map[string]string{}
 		if fn.Recv != nil && len(fn.Recv.List) > 0 {
 			g.Nodes[id].Owner = goType(fn.Recv.List[0].Type)
@@ -425,6 +434,8 @@ func (g *graph) parse(f file, req request) error {
 		}
 	case ".js", ".jsx", ".mjs", ".cjs":
 		err = g.readSyntax(i, f.Text, javascript)
+	case ".metal", ".cu", ".cuh":
+		err = g.readSyntax(i, gpuSource(f.Text, ext == ".metal"), native)
 	case ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl":
 		err = g.readSyntax(i, f.Text, native)
 	case ".py", ".pyw", ".pyi":
@@ -456,14 +467,15 @@ func (g *graph) parse(f file, req request) error {
 	// A static header definition can be compiled into any including unit.
 	// Keep it as a by-name candidate unless a file-local definition wins.
 	switch ext {
-	case ".h", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl":
+	case ".h", ".cuh", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl":
 		for j := first; j < len(g.Nodes); j++ {
 			g.Nodes[j].local = false
 		}
 	}
 	return nil
 }
-func run(r io.Reader, w io.Writer) error {
+func run(r io.Reader, w io.Writer) error { return runIndex(r, w, nil) }
+func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 	input := &io.LimitedReader{R: r, N: maxBytes * 7}
 	d := json.NewDecoder(input)
 	var g graph
@@ -484,7 +496,7 @@ func run(r io.Reader, w io.Writer) error {
 		}
 		if i == 0 {
 			req = packet.request
-			g.namesOnly = req.Action == "query" || req.Action == "outline"
+			g.namesOnly = cache == nil && (req.Action == "query" || req.Action == "outline" || req.Action == "search")
 		}
 		f := packet.file
 		g.paths = append(g.paths, f.Path)
@@ -495,7 +507,22 @@ func run(r io.Reader, w io.Writer) error {
 		}
 
 		part := graph{namesOnly: g.namesOnly}
-		if len(packet.Facts) > 0 {
+		var key string
+		if cache != nil {
+			key = cache.key(f)
+			if raw := cache.entries[key]; len(raw) > 0 && cache.used+len(raw) <= snapshotLimit {
+				if part.restore(raw) == nil {
+					cache.live[key] = true
+					cache.used += len(raw)
+					cache.hits++
+				} else {
+					part = graph{}
+				}
+			}
+		}
+		if len(part.units) > 0 {
+			// Cached facts are linked against the current file set below.
+		} else if len(packet.Facts) > 0 {
 			if err := part.restore(packet.Facts); err != nil {
 				return err
 			}
@@ -506,6 +533,14 @@ func run(r io.Reader, w io.Writer) error {
 				continue
 			}
 			return err
+		} else if cache != nil {
+			cache.misses++
+			cache.dirty = true
+			if raw := part.freeze(&pack); len(raw) > 0 && len(raw) <= cacheLimit && cache.used+len(raw) <= snapshotLimit {
+				cache.entries[key] = raw
+				cache.live[key] = true
+				cache.used += len(raw)
+			}
 		} else if packet.WantFacts && remaining > 1024 {
 			if raw := part.freeze(&pack); len(raw) > 0 && len(raw) <= remaining {
 				if g.Cache == nil {
@@ -539,7 +574,53 @@ func run(r io.Reader, w io.Writer) error {
 	if input.N == 0 {
 		return tooLarge
 	}
-	if !g.namesOnly && req.Action != "flow" {
+	if err := g.finish(req); err != nil {
+		return err
+	}
+	g.calls, g.refs = nil, nil
+	b, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	if len(b) > 4<<20 && g.Cache != nil {
+		g.Cache = nil
+		b, err = json.Marshal(g)
+		if err != nil {
+			return err
+		}
+	}
+	if len(b) > 4<<20 {
+		return tooLarge
+	}
+	_, err = w.Write(b)
+	return err
+}
+
+func main() {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(850 << 20)
+	}
+	timeout := 300 * time.Second
+	if len(os.Args) > 1 && (os.Args[1] == "--stream" || os.Args[1] == "-bounded") {
+		timeout = 75 * time.Second
+	}
+	timer := time.AfterFunc(timeout, func() { os.Exit(124) })
+	defer timer.Stop()
+	var err error
+	if len(os.Args) == 2 && os.Args[1] == "--stream" {
+		if err = confine(); err == nil {
+			err = run(os.Stdin, os.Stdout)
+		}
+	} else {
+		err = cli(os.Args[1:], os.Stdout)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sbgraph:", err)
+		os.Exit(2)
+	}
+}
+func (g *graph) finish(req request) error {
+	if !g.namesOnly && req.Action != "flow" && req.Action != "query" && req.Action != "outline" && req.Action != "search" {
 		g.prepare(req)
 		if err := g.expandBindings(); err != nil {
 			return err
@@ -566,38 +647,5 @@ func run(r io.Reader, w io.Writer) error {
 	} else {
 		g.project(req)
 	}
-	g.calls, g.refs = nil, nil
-	b, err := json.Marshal(g)
-	if err != nil {
-		return err
-	}
-	if len(b) > 4<<20 && g.Cache != nil {
-		g.Cache = nil
-		b, err = json.Marshal(g)
-		if err != nil {
-			return err
-		}
-	}
-	if len(b) > 4<<20 {
-		return tooLarge
-	}
-	_, err = w.Write(b)
-	return err
-}
-
-func main() {
-	timer := time.AfterFunc(75*time.Second, func() { os.Exit(124) })
-	defer timer.Stop()
-	var err error
-	if len(os.Args) == 2 && os.Args[1] == "--stream" {
-		if err = confine(); err == nil {
-			err = run(os.Stdin, os.Stdout)
-		}
-	} else {
-		err = cli(os.Args[1:], os.Stdout)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "sbgraph:", err)
-		os.Exit(2)
-	}
+	return nil
 }
