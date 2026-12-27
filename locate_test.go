@@ -183,3 +183,65 @@ func TestPlainVerilogBuildSelectsRegisterWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestLocateFSMHint(t *testing.T) {
+	const cell = "FSM_sequential_st_reg[1]_rep"
+	const src = "module top;\n engine u();\nendmodule\nmodule other;\n logic st;\n initial st = 1;\nendmodule\nmodule engine;\n"
+	lookup := func(path, body, top string) *graph {
+		g := scanRequest(t, request{Action: "locate", Symbol: path, Top: top, Defines: map[string]bool{"DISABLED": false}}, file{"fsm.sv", src + body + "\nendmodule\n"})
+		return &g
+	}
+	const active = " logic [2:0] st;\n always_ff @(posedge clk) st <= 0;\n"
+	for _, tail := range []string{cell, "FSM_sequential_st_reg[0]", "FSM_sequential_st_reg[2]_replica_3"} {
+		path := "u/" + tail + "/D"
+		g := lookup(path, active, "top")
+		p := g.Location
+		if !p.Inferred || p.Path != path || p.Tail != tail || p.Pin != "D" || !slices.Equal(p.Signals, []string{"st"}) || len(g.Flow) != 2 || g.Flow[0].Scope != "engine" || g.Flow[1].Kind != "write" {
+			t.Fatalf("%s: %+v %+v", path, p, g.Flow)
+		}
+	}
+	g := lookup("u/"+cell+"/D", active+" logic FSM_sequential_st;", "top")
+	if g.Location.Inferred || !slices.Equal(g.Location.Signals, []string{"FSM_sequential_st"}) {
+		t.Fatalf("exact match: %+v", g.Location)
+	}
+	for _, tc := range []struct{ path, body, top string }{
+		{"u/" + cell, " logic st;", "top"},
+		{"u/" + cell, " initial st = 0;", "top"},
+		{"u/" + cell, " logic st;\n`ifdef DISABLED\n initial st = 0;\n`endif", "top"},
+		{"u/" + cell, active + "endmodule\nmodule engine;", "top"},
+		{"u/missing/" + cell, active, "top"},
+		{cell, active, ""},
+		{"u/FSM_other_st_reg[0]", active, "top"},
+	} {
+		g := lookup(tc.path, tc.body, tc.top)
+		if g.Location.Inferred || len(g.Flow) != 0 {
+			t.Errorf("%+v: %+v %+v", tc, g.Location, g.Flow)
+		}
+	}
+}
+
+func TestFSMConditionalWrite(t *testing.T) {
+	root := t.TempDir()
+	const src = "module engine;\n logic [2:0] st;\n`ifdef FLAG\n initial st = 0;\n`endif\nendmodule\n"
+	if err := os.WriteFile(filepath.Join(root, "state.sv"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		flags []string
+		want  bool
+	}{
+		{[]string{"-U", "FLAG"}, false},
+		{[]string{"-D", "FLAG=0"}, true},
+		{nil, true}, // Without a build selection both branches remain visible.
+	} {
+		args := append([]string{"-json", "-root", root, "-top", "engine"}, tc.flags...)
+		var buf bytes.Buffer
+		if err := cli(append(args, "locate", "FSM_sequential_st_reg[1]_rep/D"), &buf); err != nil {
+			t.Fatal(err)
+		}
+		var g graph
+		if err := json.Unmarshal(buf.Bytes(), &g); err != nil || g.Location == nil || g.Location.Inferred != tc.want || (len(g.Flow) == 2) != tc.want {
+			t.Fatalf("%v: %v %s", tc.flags, err, buf.String())
+		}
+	}
+}

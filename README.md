@@ -273,6 +273,13 @@ path itself is optional.
   indices, as in `foo_reg[3]_rep__6/Q` or `cmd_q_reg[epoch][10]/D`.
   The path, terminal spelling and pin stay intact. Only the source lookup
   uses `foo` or `cmd_q`. Intermediate components still require numeric indices.
+- If ordinary lookup fails for `FSM_sequential_st_reg[1]_rep/D`, locate
+  can suggest `st` in the resolved module. It requires one declaration and
+  at least one write under the supplied build flags. Set `-D` and `-U` for
+  conditional code. Unspecified branches may both be visible.
+  `Location.Inferred` marks this state variable hint. Synthesis can change
+  state encoding, so the bit mapping remains unknown. Check `Recovered`
+  on each instance for parser recovery.
 - `Flow` shows candidate declarations and writes in the selected module,
   using the literal cell name or common register, replica and memory
   suffixes. These are module-level hints, including when part of the tail

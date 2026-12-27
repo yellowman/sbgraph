@@ -11,10 +11,10 @@ import (
 type endpoint struct {
 	Path                            string
 	Top, Pin, Prefix, Matched, Tail string   `json:",omitempty"`
-	Indexed, Ambiguous              bool     `json:",omitempty"`
+	Indexed, Ambiguous, Inferred    bool     `json:",omitempty"`
 	Signals                         []string `json:",omitempty"`
 	raw, parts                      []string
-	registerBase                    string
+	registerBase, fsmSignal         string
 }
 
 var indexSuffix = regexp.MustCompile(`(\[[0-9]+\])+$`)
@@ -28,6 +28,8 @@ var ramPin = regexp.MustCompile(`^(?:(?:DINADIN|DINBDIN|DINPADINP|DINPBDINP|DOUT
 // Decorations belong to the synthesized terminal cell, never an instance
 // or generate label. Keep the cell verbatim for the hierarchy join.
 var decoratedRegister = regexp.MustCompile(`^([A-Za-z_][A-Za-z_0-9$]*)_reg(?:\[(?:[0-9]+|[A-Za-z_][A-Za-z_0-9$]*)\])+(?:_rep(?:__[0-9]+)?|_replica(?:_[0-9]+)?)?$`)
+
+var fsmRegister = regexp.MustCompile(`^FSM_sequential_([A-Za-z_][A-Za-z_0-9$]*)_reg(?:_rep(?:__[0-9]+)?|_replica(?:_[0-9]+)?)?$`)
 
 var regSuffix = regexp.MustCompile(`_reg(_rep__[0-9]+|_(bram|uram)_[0-9]+)?$`)
 
@@ -60,6 +62,13 @@ func parseEndpoint(path, top string) (*endpoint, error) {
 		p.Indexed = p.Indexed || name != s
 		p.parts = append(p.parts, name)
 	}
+	terminal := p.parts[len(p.parts)-1]
+	if p.registerBase != "" {
+		terminal = p.registerBase + "_reg"
+	}
+	if match := fsmRegister.FindStringSubmatch(terminal); match != nil {
+		p.fsmSignal = match[1]
+	}
 	return p, nil
 }
 
@@ -76,13 +85,24 @@ func (g *graph) endpointSignals(i int, f file, r request, source *graph) error {
 	if p.registerBase != "" {
 		name, base = p.registerBase, p.registerBase
 	}
-	if base == "" || !strings.Contains(f.Text, base) {
+	// Short state names like "st" appear in nearly every RTL file. Only
+	// trace a hint where a declaration can start at an indexed offset.
+	hint := ""
+	if p.fsmSignal != "" {
+		for _, off := range source.units[0].VerilogDecls {
+			if off >= 0 && off < len(f.Text) && strings.HasPrefix(f.Text[off:], p.fsmSignal) {
+				hint = p.fsmSignal
+				break
+			}
+		}
+	}
+	if base == "" || hint == "" && !strings.Contains(f.Text, base) {
 		return nil
 	}
 	var u unit
 	text := u.preprocess(ext, f.Text, r)
-	for _, symbol := range slices.Compact([]string{name, base}) {
-		if !strings.Contains(text, symbol) {
+	for _, symbol := range slices.Compact([]string{name, base, hint}) {
+		if symbol == "" || !strings.Contains(text, symbol) {
 			continue
 		}
 		part := graph{paths: g.paths}
@@ -199,7 +219,12 @@ func (g *graph) locate(m macroIndex) error {
 	p.Matched = strings.Join(p.raw[start:end], "/")
 	p.Tail = strings.Join(p.raw[end:], "/")
 	g.Instances = chain
-	var signals []flowSite
+	// Hold FSM hints apart until every ordinary match has been considered.
+	// A missing intermediate instance must not shift the search to its parent.
+	allowHint := p.fsmSignal != "" && !p.Ambiguous && !g.Clipped &&
+		(end > 0 && end == len(p.parts)-1 || end == 0 && (p.Top != "" || len(p.parts) == 2))
+	const maxCandidates = 400
+	var signals, hints []flowSite
 	for _, s := range g.Flow {
 		if end == len(p.parts) {
 			break
@@ -210,16 +235,53 @@ func (g *graph) locate(m macroIndex) error {
 			continue
 		}
 		s.Scope = scope
+		if s.Name == p.fsmSignal {
+			if allowHint && len(hints) <= maxCandidates {
+				hints = append(hints, s)
+			}
+			continue
+		}
 		if !slices.Contains(p.Signals, s.Name) {
 			p.Signals = append(p.Signals, s.Name)
 		}
-		if len(signals) >= 400 {
+		if len(signals) >= maxCandidates {
 			g.Clipped = true
 			break
 		}
 		signals = append(signals, s)
 	}
+	if len(signals) == 0 && len(hints) > 0 && len(hints) <= maxCandidates && g.uniqueFSMState(hints) {
+		p.Inferred = true
+		p.Signals = []string{p.fsmSignal}
+		signals = hints
+	}
 	p.Ambiguous = p.Ambiguous || len(p.Signals) > 1
 	g.Flow = signals
 	return nil
+}
+
+// Synthesis can recode the state. This identifies a possible source
+// variable only, never a correspondence between individual state bits.
+func (g *graph) uniqueFSMState(sites []flowSite) bool {
+	first := sites[0]
+	declarations, writes, modules := 0, 0, 0
+	for _, s := range sites {
+		if s.Scope != first.Scope || s.File != first.File {
+			return false
+		}
+		if s.Kind == "declaration" {
+			declarations++
+		} else if s.Kind == "write" {
+			writes++
+		}
+	}
+	for _, n := range g.Nodes {
+		if n.Kind == "module_declaration" && n.Name == first.Scope {
+			if n.File != first.File {
+				return false
+			}
+			modules++
+		}
+	}
+	return modules == 1 && declarations == 1 && writes > 0
 }

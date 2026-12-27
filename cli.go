@@ -379,6 +379,9 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		if p.Tail != "" {
 			fmt.Fprintf(out, "Remaining %s\n", p.Tail)
 		}
+		if p.Inferred {
+			fmt.Fprintln(out, "Inferred FSM state candidate (bit mapping unknown)")
+		}
 		if p.Ambiguous {
 			fmt.Fprintln(out, "Ambiguous source candidates")
 		}

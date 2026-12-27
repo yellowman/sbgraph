@@ -69,6 +69,8 @@ def source_candidate(command, cell, hashes):
     elif sites:
         if not (declarations and has_write):
             result['status'] = 'partial'
+        elif location.get('Inferred'):
+            result['status'] = 'inferred FSM state (bit unknown)'
         else:
             result['status'] = 'candidate' if query == cell else 'normalized'
     result.update(location=location, files=files, instances=chain, sites=sites)
