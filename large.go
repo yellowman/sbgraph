@@ -18,6 +18,7 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 	remaining := 1 << 30
 	query := strings.ReplaceAll(strings.TrimSpace(r.Symbol), "::", ".")
 	tokens := strings.Fields(words(query))
+	partial := partialTokens(r, query)
 	for i, path := range paths {
 		data, err := readSource(root, path, remaining, 1<<30)
 		if err != nil {
@@ -30,15 +31,22 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 		if r.Action == "search" && len(tokens) > 0 {
 			ctx := words(path)
 			var lower []byte
-			skip := false
+			// Task queries need any term. An identifier needs all its parts.
+			anyTerm := len(partial) > 0
+			skip := anyTerm
 			for _, t := range tokens {
-				if strings.Contains(ctx, t) {
-					continue
+				found := strings.Contains(ctx, t)
+				if !found {
+					if lower == nil {
+						lower = bytes.ToLower(data)
+					}
+					found = bytes.Contains(lower, []byte(t))
 				}
-				if lower == nil {
-					lower = bytes.ToLower(data)
+				if anyTerm && found {
+					skip = false
+					break
 				}
-				if !bytes.Contains(lower, []byte(t)) {
+				if !anyTerm && !found {
 					skip = true
 					break
 				}
@@ -62,14 +70,14 @@ func definitions(root *os.Root, paths []string, r request) (graph, error) {
 		// Rebuild with include context if this lookup could depend on it.
 		for name, defs := range part.units[0].Macros {
 			for _, d := range defs {
-				if d.Target != "" && (name == r.Symbol || d.Target == r.Symbol || r.Action == "search" && score(node{Name: d.Target}, path, query, tokens) > 0) {
+				if d.Target != "" && (name == r.Symbol || d.Target == r.Symbol || r.Action == "search" && rank(node{Name: d.Target}, path, query, tokens, partial) > 0) {
 					return directoryGraph(root, paths, r, nil, false)
 				}
 			}
 		}
 		for _, n := range part.Nodes {
 			if r.Action == "search" {
-				if score(n, path, query, tokens) == 0 {
+				if rank(n, path, query, tokens, partial) == 0 {
 					continue
 				}
 			} else if key(n.lang, n.Name) != key(n.lang, r.Symbol) && !(n.lang == python && n.Name == "__init__" && n.Owner == r.Symbol) {
@@ -109,7 +117,7 @@ func (g *graph) edgeLimit() int {
 	return maxEdges
 }
 func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot, bounded bool) (graph, error) {
-	g := graph{large: !bounded, paths: paths, namesOnly: cache == nil && (r.Action == "outline" || r.Action == "query" || r.Action == "search")}
+	g := graph{programs: programIndex(root, paths, r), large: !bounded, paths: paths, namesOnly: cache == nil && (r.Action == "outline" || r.Action == "query" || r.Action == "search")}
 	if r.Action == "locate" {
 		p, err := parseEndpoint(r.Symbol, r.Top)
 		if err != nil {

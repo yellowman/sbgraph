@@ -108,6 +108,8 @@ substrings and terms distributed across name, owner and path. Search returns
 Explore prints source excerpts and up to eight distinct paths in each
 direction per result, two hops deep by default and four at most.
 Without a cache, query and search scan one file at a time.
+Multi-word searches rank full matches first, then partial matches on useful
+terms. Use `context` for source excerpts and call paths.
 
 Use a private directory (0700) per project for `-cache`. Each command hashes
 current contents, paths, defines and parser version, reuses up to 24 MiB of
@@ -227,6 +229,16 @@ Unknown branches remain visible. A name defined under an unknown condition
 is ambiguous. Go build tags also use the supplied flags. Include paths
 are relative labels within the input. No compiler or project code runs.
 Quoted source can still show inactive lines.
+
+For C call graphs, sbgraph reads literal BSD Makefile `PROG`, `SRCS` and
+`.PATH` entries. A call cannot link two .c files assigned to disjoint
+programs. Shared sources can belong to several programs. Scan their common
+parent to include them. Unassigned files retain normal name resolution.
+Conditional or dynamic source lists are skipped. Above 64 programs or
+2 MiB of manifests the graph falls back to ordinary resolution. A program
+label indicates shared build membership, not proof of runtime dispatch.
+Makefile flags are hints. For example, use `-D ISIS -U RSVP` to select
+both conditions explicitly. Unresolved counts cover the entire graph.
 
 The index follows identifier aliases and simple C forwarding macros at
 their use lines, including earlier includes and undef directives. Verilog

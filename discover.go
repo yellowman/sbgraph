@@ -75,11 +75,27 @@ func score(n node, path, query string, tokens []string) int {
 	return 30 + value*6/len(tokens)
 }
 
+func partialTokens(r request, query string) []string {
+	if r.Action == "search" && len(strings.Fields(query)) > 1 {
+		return taskTokens(query)
+	}
+	return nil
+}
+func rank(n node, path, query string, tokens, partial []string) int {
+	v := score(n, path, query, tokens)
+	// Partial task matches stay below all-term results.
+	if v == 0 && len(partial) > 0 {
+		return min(29, contextScore(n, path, partial))
+	}
+	return v
+}
+
 // Keep the best matches, then walk incoming and outgoing edges separately.
 // Each direction gets a bounded breadth-first traversal with cycle detection.
 func (g *graph) discover(r request) {
 	query := strings.ReplaceAll(strings.TrimSpace(r.Symbol), "::", ".")
 	tokens := strings.Fields(words(query))
+	partial := partialTokens(r, query)
 	if r.Action == "context" {
 		tokens = taskTokens(query)
 	}
@@ -97,7 +113,7 @@ func (g *graph) discover(r request) {
 		if n.Name == "<module>" {
 			continue
 		}
-		v := score(n, g.paths[n.File], query, tokens)
+		v := rank(n, g.paths[n.File], query, tokens, partial)
 		if r.Action == "context" && len(tokens) > 0 {
 			v = max(v, contextScore(n, g.paths[n.File], tokens))
 		}

@@ -81,31 +81,33 @@ func (c callSite) hint() ref {
 }
 
 type graph struct {
-	Findings     []finding      `json:",omitempty"`
-	Location     *endpoint      `json:",omitempty"`
-	Instances    []instanceSite `json:",omitempty"`
-	SourceSHA256 map[int]string `json:",omitempty"`
-	Macros       []macroSite    `json:",omitempty"`
-	Matches      []match        `json:",omitempty"`
-	Total        int            `json:",omitempty"`
-	Flow         []flowSite     `json:",omitempty"`
-	Clipped      bool           `json:",omitempty"`
-	Cache        map[int][]byte `json:",omitempty"`
-	Dependencies [][2]int       `json:",omitempty"`
-	Nodes        []node
-	Edges        [][3]int // caller, callee, call line
-	calls        []callSite
-	modules      []string
-	paths        []string
-	Excluded     []int `json:",omitempty"`
-	Skipped      []int `json:",omitempty"`
-	units        []unit
-	macroIDs     map[string]uint32
-	Hints        map[int]string `json:",omitempty"`
-	Unresolved   int            `json:",omitempty"`
-	large        bool
-	namesOnly    bool
-	pointers     map[string][]callbackTarget
+	programs                    programs
+	unexpanded, missingBindings int
+	Findings                    []finding      `json:",omitempty"`
+	Location                    *endpoint      `json:",omitempty"`
+	Instances                   []instanceSite `json:",omitempty"`
+	SourceSHA256                map[int]string `json:",omitempty"`
+	Macros                      []macroSite    `json:",omitempty"`
+	Matches                     []match        `json:",omitempty"`
+	Total                       int            `json:",omitempty"`
+	Flow                        []flowSite     `json:",omitempty"`
+	Clipped                     bool           `json:",omitempty"`
+	Cache                       map[int][]byte `json:",omitempty"`
+	Dependencies                [][2]int       `json:",omitempty"`
+	Nodes                       []node
+	Edges                       [][3]int // caller, callee, call line
+	calls                       []callSite
+	modules                     []string
+	paths                       []string
+	Excluded                    []int `json:",omitempty"`
+	Skipped                     []int `json:",omitempty"`
+	units                       []unit
+	macroIDs                    map[string]uint32
+	Hints                       map[int]string `json:",omitempty"`
+	Unresolved                  int            `json:",omitempty"`
+	large                       bool
+	namesOnly                   bool
+	pointers                    map[string][]callbackTarget
 }
 
 var tooLarge = errors.New("graph limit exceeded")
@@ -124,6 +126,14 @@ func key(lang family, name string) string {
 }
 
 // Track direct calls and simple local and struct callback assignments.
+func cNonCallee(word string) bool {
+	switch word {
+	case "if", "else", "for", "while", "switch", "case", "return", "sizeof", "_Alignof", "_Generic", "_Static_assert", "typeof", "__typeof__", "__attribute__", "__alignof__", "do":
+		return true
+	}
+	return false
+}
+
 func (g *graph) readC(index int, text string) error {
 	var s scanner.Scanner
 	s.Init(strings.NewReader(text))
@@ -324,7 +334,7 @@ func (g *graph) readC(index int, text string) error {
 		history = [4]string{history[1], prior, prev, word}
 		prior, prev = prev, word
 		line = 0
-		if tok == scanner.Ident {
+		if tok == scanner.Ident && !cNonCallee(word) {
 			line = s.Line
 			prevOffset = s.Offset
 		}

@@ -198,6 +198,11 @@ func (g *graph) link(r request) error {
 		}
 		best, count := -1, 0
 		scopeRank := func(n node) int {
+			if from.lang == native {
+				if mask, known := g.programs.common(from.File, n.File); known && mask == 0 {
+					return -1
+				}
+			}
 			if n.lang == native && from.File != n.File && info.why != "pointer" && strings.HasSuffix(g.paths[n.File], ".h") && len(g.units[from.File].visible) > 0 && !g.units[from.File].visible[n.File] {
 				return -1
 			}
@@ -363,6 +368,9 @@ func (g *graph) link(r request) error {
 			if why == "" && from.lang == native && strings.HasSuffix(g.paths[g.Nodes[id].File], ".h") && from.File != g.Nodes[id].File {
 				why = "header"
 			}
+			if why == "" && from.lang == native && from.File != g.Nodes[id].File {
+				why = g.programs.evidence(from.File, g.Nodes[id].File)
+			}
 			if why == "member" {
 				why = "uncertain"
 			}
@@ -389,6 +397,9 @@ type callbackTarget struct {
 }
 
 func (g *graph) bind(field, target string) { g.bindTarget(field, callbackTarget{Name: target}) }
+
+const maxCallbackTargets = 64
+
 func (g *graph) bindTarget(field string, target callbackTarget) {
 	if field == "" || target.Name == "" || g.namesOnly {
 		return
@@ -397,7 +408,12 @@ func (g *graph) bindTarget(field string, target callbackTarget) {
 		g.pointers = map[string][]callbackTarget{}
 	}
 	list := g.pointers[field]
-	if len(list) >= 64 || len(g.pointers) >= g.callLimit() {
+	// Retain one extra distinct target as an overflow marker across cache merges.
+	// Ordinary argument lists are only relevant if a callback uses this slot.
+	if len(list) > maxCallbackTargets {
+		return
+	}
+	if len(list) == 0 && len(g.pointers) >= g.callLimit() {
 		g.Unresolved++
 		return
 	}
@@ -420,8 +436,13 @@ func (g *graph) expandBindings() error {
 			targets = g.pointers[hint.owner+c.name]
 		}
 		if len(targets) == 0 {
+			g.missingBindings++
 			g.Unresolved++
 			continue
+		}
+		if len(targets) > maxCallbackTargets {
+			g.Unresolved++
+			targets = targets[:maxCallbackTargets]
 		}
 		for _, target := range targets {
 			if len(g.calls) >= g.callLimit() {

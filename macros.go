@@ -218,6 +218,7 @@ func (g *graph) resolveMacros(r request, index map[string][]int) macroIndex {
 		}
 		g.calls[i].name = target
 		if target == "" {
+			g.unexpanded++
 			g.Unresolved++
 			continue
 		}

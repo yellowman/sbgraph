@@ -17,7 +17,7 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.4.2"
+const version = "1.4.3"
 const usage = `sbgraph [options] outline [FILE] | dependencies | cycles
 sbgraph [options] references|implementations SYMBOL
 sbgraph [options] affected FILE [FILE ...]
@@ -379,8 +379,12 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 	for _, i := range g.Excluded {
 		fmt.Fprintln(out, "Excluded by build flags", paths[i])
 	}
-	if g.Unresolved > 0 {
-		fmt.Fprintln(out, "Unresolved or ambiguous sites:", g.Unresolved)
+	if len(g.programs.unknown) > 0 {
+		flags := g.programs.unknown
+		fmt.Fprintf(out, "Unspecified Makefile flags (%s): both branches considered. Select NAME or !NAME (CLI -D or -U).\n", strings.Join(flags[:min(len(flags), 8)], ", "))
+	}
+	if g.Unresolved > 0 && r.Action != "search" && r.Action != "query" && r.Action != "outline" {
+		fmt.Fprintf(out, "Whole graph: %d unresolved (%d unresolved macro sites, %d unbound callbacks, %d other)\n", g.Unresolved, g.unexpanded, g.missingBindings, g.Unresolved-g.unexpanded-g.missingBindings)
 	}
 	label := func(n node) string {
 		name := n.Name
