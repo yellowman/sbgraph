@@ -1,0 +1,246 @@
+package main
+
+import (
+	ts "github.com/alexaandru/go-tree-sitter-bare"
+	"strings"
+)
+
+// Facts live only while visiting this file. Per-function locals shadow imports.
+type binding struct{ name, module, typ string }
+type scope struct {
+	returns map[string]string
+	locals  map[string]binding
+	parent  *scope
+}
+
+func (s *scope) set(k string, v binding) {
+	if k == "" || v == (binding{}) {
+		return
+	}
+	if s.locals == nil {
+		s.locals = map[string]binding{}
+	}
+	s.locals[k] = v
+}
+func (s *scope) get(k string) binding {
+	for ; s != nil; s = s.parent {
+		if v, ok := s.locals[k]; ok {
+			return v
+		}
+	}
+	return binding{}
+}
+func atom(n ts.Node, data []byte) string {
+	if n.IsNull() || n.EndByte()-n.StartByte() > 256 {
+		return ""
+	}
+	return strings.Trim(n.Content(data), "'\" ")
+}
+func lastPart(s string) string {
+	if i := strings.LastIndexAny(s, ".:/"); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+func (s *scope) learn(n ts.Node, kind string, lang family, data []byte) {
+	field := n.ChildByFieldName
+	switch kind {
+	case "parameter":
+		if lang == swiftLang {
+			var name string
+			for i := uint32(0); i < n.NamedChildCount(); i++ {
+				part := n.NamedChild(i)
+				switch part.Type() {
+				case "simple_identifier":
+					name = identifier(part, data)
+				case "user_type":
+					s.set(name, binding{typ: identifier(part, data)})
+					return
+				}
+			}
+		}
+	case "dotted_name":
+		if lang == python {
+			p := n.Parent()
+			name := atom(n, data)
+			if p.Type() == "import_from_statement" {
+				m := atom(p.ChildByFieldName("module_name"), data)
+				if name != m {
+					s.set(name, binding{name: name, module: strings.ReplaceAll(m, ".", "/")})
+				}
+			} else if p.Type() == "import_statement" {
+				s.set(name, binding{module: strings.ReplaceAll(name, ".", "/")})
+			}
+		}
+	case "aliased_import":
+		a := atom(field("alias"), data)
+		path := atom(field("name"), data)
+		if p := n.Parent(); p.Type() == "import_from_statement" {
+			s.set(a, binding{name: path, module: strings.ReplaceAll(atom(p.ChildByFieldName("module_name"), data), ".", "/")})
+		} else {
+			s.set(a, binding{module: strings.ReplaceAll(path, ".", "/")})
+		}
+	case "import_specifier":
+		orig := atom(field("name"), data)
+		name := atom(field("alias"), data)
+		if name == "" {
+			name = orig
+		}
+		p := n.Parent()
+		for i := 0; i < 3 && !p.IsNull(); i++ {
+			if p.Type() == "import_statement" {
+				s.set(name, binding{name: orig, module: module(atom(p.ChildByFieldName("source"), data))})
+				break
+			}
+			p = p.Parent()
+		}
+	case "required_parameter", "optional_parameter":
+		if lang == javascript {
+			s.set(identifier(field("pattern"), data), binding{typ: strings.TrimSpace(strings.TrimPrefix(atom(field("type"), data), ":"))})
+		}
+	case "typed_parameter", "typed_default_parameter", "formal_parameter", "parameter_declaration", "local_variable_declaration", "declaration":
+		if lang != python && lang != java && lang != native {
+			return
+		}
+		name := identifier(field("name"), data)
+		if name == "" {
+			name = identifier(field("declarator"), data)
+		}
+		if name == "" && lang == python {
+			name = identifier(n.NamedChild(0), data)
+		}
+		if name == "" && lang == java {
+			d := field("declarator")
+			if !d.IsNull() {
+				name = identifier(d.ChildByFieldName("name"), data)
+			}
+		}
+		s.set(name, binding{typ: lastPart(atom(field("type"), data))})
+	case "assignment", "variable_declarator", "assignment_expression", "init_declarator":
+		left, right := field("left"), field("right")
+		if left.IsNull() {
+			left, right = field("name"), field("value")
+		}
+		if lang == native {
+			left = field("declarator")
+		}
+		if right.IsNull() || left.IsNull() {
+			return
+		}
+		name := identifier(left, data)
+		switch right.Type() {
+		case "identifier":
+			alias := identifier(right, data)
+			b := s.get(alias)
+			if b == (binding{}) {
+				b.name = alias
+			}
+			s.set(name, b)
+		case "new_expression", "object_creation_expression", "call":
+			target := right.ChildByFieldName("constructor")
+			if lang == java {
+				target = right.ChildByFieldName("type")
+			}
+			if lang == python {
+				target = right.ChildByFieldName("function")
+			}
+			typ := identifier(target, data)
+			if lang == python {
+				for scope := s; scope != nil; scope = scope.parent {
+					if ret := scope.returns[typ]; ret != "" {
+						typ = ret
+						break
+					}
+				}
+			}
+			if len(typ) > 0 && typ[0] >= 'A' && typ[0] <= 'Z' {
+				s.set(name, binding{typ: typ})
+			}
+		}
+	}
+}
+
+func (s *scope) resolve(n ts.Node, lang family, owner, target string, data []byte) (string, ref) {
+	fn := n.ChildByFieldName("function")
+	recv := n.ChildByFieldName("object")
+	if lang == swiftLang && n.Type() == "call_expression" {
+		if callee := n.NamedChild(0); !callee.IsNull() && callee.Type() == "navigation_expression" {
+			recv = callee.ChildByFieldName("target")
+		}
+	}
+	if lang == ruby {
+		recv = n.ChildByFieldName("receiver")
+	}
+	if !fn.IsNull() {
+		switch fn.Type() {
+		case "attribute", "member_expression":
+			recv = fn.ChildByFieldName("object")
+		case "field_expression":
+			recv = fn.ChildByFieldName("argument")
+			if lang == rustLang {
+				recv = fn.ChildByFieldName("value")
+			}
+		case "member_access_expression":
+			recv = fn.ChildByFieldName("expression")
+		case "qualified_identifier":
+			recv = fn.ChildByFieldName("scope")
+		}
+	}
+	if recv.IsNull() {
+		if b := s.get(target); strings.HasPrefix(b.name, "@cb:") {
+			return b.name, ref{why: "parameter"}
+		}
+		if b := s.get(target); b.name != "" {
+			return b.name, ref{module: b.module, why: "alias"}
+		}
+		return target, ref{}
+	}
+	raw := atom(recv, data)
+	if raw == "this" || raw == "self" || raw == "cls" {
+		return target, ref{owner: owner, why: "receiver"}
+	}
+	if b := s.get(raw); b.typ != "" {
+		return target, ref{owner: b.typ, why: "receiver"}
+	} else if b.module != "" {
+		return target, ref{module: b.module, why: "alias"}
+	}
+	if len(raw) > 0 && raw[0] >= 'A' && raw[0] <= 'Z' {
+		return target, ref{owner: raw, why: "receiver"}
+	}
+	return target, ref{why: "member"}
+}
+
+func cbSlot(lang family, name string, i uint32) string {
+	return "@cb:" + string(rune('a'+lang)) + ":" + name + ":" + string(rune('a'+i))
+}
+func (s *scope) parameters(n ts.Node, lang family, name string, data []byte) {
+	args := n.ChildByFieldName("parameters")
+	if args.IsNull() {
+		return
+	}
+	for i := uint32(0); i < min(args.NamedChildCount(), 32); i++ {
+		key := identifier(args.NamedChild(i), data)
+		if key != "" && key != "self" && key != "cls" {
+			s.set(key, binding{name: cbSlot(lang, name, i)})
+		}
+	}
+}
+func (s *scope) arguments(g *graph, n ts.Node, lang family, target string, data []byte) {
+	args := n.ChildByFieldName("arguments")
+	if args.IsNull() {
+		return
+	}
+	for i := uint32(0); i < min(args.NamedChildCount(), 32); i++ {
+		arg := args.NamedChild(i)
+		if arg.Type() != "identifier" {
+			continue
+		}
+		name := identifier(arg, data)
+		if b := s.get(name); b.name != "" {
+			name = b.name
+		}
+		if !strings.HasPrefix(name, "@cb:") {
+			g.bind(cbSlot(lang, target, i), name)
+		}
+	}
+}

@@ -1,0 +1,311 @@
+package main
+
+import (
+	"path/filepath"
+	"strings"
+)
+
+// Traverse incoming edges only to the requested depth. IDs mark first discovery.
+type request struct {
+	Action, Symbol string
+	Defines        map[string]bool
+	Depth          int
+	IncludePaths   []string
+}
+
+func (g *graph) project(r request) {
+	if r.Action == "" || r.Action == "outline" {
+		return
+	}
+	ids := make([]int, len(g.Nodes))
+	for i, n := range g.Nodes {
+		if key(n.lang, n.Name) == key(n.lang, r.Symbol) || n.lang == python && n.Name == "__init__" && n.Owner == r.Symbol {
+			ids[i] = 1
+		}
+	}
+	depth := 1
+	if r.Action == "impact" {
+		depth = r.Depth
+		if depth < 1 {
+			depth = 5
+		}
+		depth = min(depth, 12)
+	}
+	for level := 1; level <= depth; level++ {
+		for _, e := range g.Edges {
+			if r.Action == "callees" && ids[e[0]] == 1 && ids[e[1]] == 0 {
+				ids[e[1]] = 2
+			}
+			if r.Action != "callees" && ids[e[1]] == level && ids[e[0]] == 0 {
+				ids[e[0]] = level + 1
+			}
+		}
+	}
+	keep := g.Edges[:0]
+	hints := map[int]string{}
+	for i, e := range g.Edges {
+		if (r.Action == "callees" && ids[e[0]] == 1) || (r.Action != "callees" && ids[e[1]] == 1) || (r.Action == "impact" && ids[e[1]] > 0 && ids[e[1]] <= depth) {
+			if ids[e[0]] == 0 {
+				ids[e[0]] = 3
+			}
+			if why := g.Hints[i]; why != "" {
+				hints[len(keep)] = why
+			}
+			keep = append(keep, e)
+		}
+	}
+	nodes := g.Nodes[:0]
+	for i, n := range g.Nodes {
+		if ids[i] != 0 || (len(nodes) < 30 && strings.Contains(n.Name, r.Symbol)) {
+			ids[i] = len(nodes)
+			nodes = append(nodes, n)
+		}
+	}
+	for i, e := range keep {
+		keep[i][0] = ids[e[0]]
+		keep[i][1] = ids[e[1]]
+	}
+	g.Nodes, g.Edges, g.Hints = nodes, keep, hints
+}
+
+type ref struct {
+	signature          string
+	owner, module, why string
+	arity              int
+}
+
+func (g *graph) annotated(from, line int, name string, h ref) {
+	if name == "" || g.namesOnly || len(g.calls) > maxCalls {
+		return
+	}
+	if h != (ref{}) {
+		if g.refs == nil {
+			g.refs = map[int]ref{}
+		}
+		g.refs[len(g.calls)] = h
+	}
+	g.addCall(from, line, name)
+}
+
+func module(path string) string {
+	return strings.TrimSuffix(path, filepath.Ext(path))
+}
+
+func (g *graph) link(r request) error {
+	pkg, interfaces, concrete := g.methodSets()
+	// Follow an unambiguous base across files, preferring local declarations.
+	parents := map[string]string{}
+	for i, u := range g.units {
+		if ext := filepath.Ext(g.paths[i]); ext != ".py" && ext != ".pyi" && ext != ".pyw" {
+			continue
+		}
+		for child, base := range u.Parents {
+			if old, seen := parents[child]; seen && old != base {
+				parents[child] = ""
+			} else {
+				parents[child] = base
+			}
+		}
+	}
+	constructors := map[string]bool{}
+	byName := make(map[string][]int, len(g.Nodes))
+	for id, n := range g.Nodes {
+		if n.lang == python && n.Name == "__init__" {
+			constructors[n.Owner] = true
+		}
+		k := key(n.lang, n.Name)
+		byName[k] = append(byName[k], id)
+	}
+	budget := maxEdges * 4
+	for pos, c := range g.calls {
+		from := g.Nodes[c.from]
+		info := g.refs[pos]
+		if from.lang == python && info.owner == "" && constructors[c.name] {
+			info.owner = c.name
+			info.why = "constructor"
+			c.name = "__init__"
+		}
+		if r.Action == "callers" && !(info.why == "constructor" && info.owner == r.Symbol) && key(from.lang, c.name) != key(from.lang, r.Symbol) {
+			continue
+		}
+		if r.Action == "callees" && !(from.lang == python && from.Name == "__init__" && from.Owner == r.Symbol) && key(from.lang, from.Name) != key(from.lang, r.Symbol) {
+			continue
+		}
+
+		ids := byName[key(from.lang, c.name)]
+		budget -= len(ids)
+		if budget < 0 {
+			return tooLarge
+		}
+		var required map[string]string
+		if from.lang == golang && info.owner != "" {
+			required = interfaces[ownerKey{pkg[from.File], info.owner}]
+		}
+		best, count := -1, 0
+		rank := func(n node) int {
+			if n.lang == native && from.File != n.File && info.why != "pointer" && strings.HasSuffix(g.paths[n.File], ".h") && len(g.units[from.File].visible) > 0 && !g.units[from.File].visible[n.File] {
+				return -1
+			}
+			if n.lang != from.lang || (n.local && n.File != from.File && info.why != "pointer") {
+				return -1
+			}
+			if info.arity > 0 && n.arity > 0 && info.arity != n.arity {
+				return -1
+			}
+			if required != nil {
+				if n.Owner == "" || required[c.name] == "" || !implements(required, concrete[ownerKey{pkg[n.File], n.Owner}]) {
+					return -1
+				}
+				return 6
+			}
+			bonus := 0
+			if info.signature != "" && info.signature == n.Signature {
+				bonus = 1
+			}
+			if info.owner != "" && info.owner != n.Owner {
+				if n.Owner == "" {
+					return -1
+				}
+				parent := info.owner
+				for dist := 1; dist <= 32; dist++ {
+					next := g.units[from.File].Parents[parent]
+					if next == "" && from.lang == python {
+						next = parents[parent]
+					}
+					parent = next
+					if parent == "" {
+						break
+					}
+					if parent == n.Owner {
+						return 80 - dist*2 + bonus
+					}
+				}
+				return -1
+			}
+			if info.module != "" && info.module != g.modules[n.File] && !strings.HasSuffix(g.modules[n.File], "/"+info.module) && filepath.Join(filepath.Dir(g.paths[from.File]), info.module) != g.modules[n.File] {
+				return -1
+			}
+			if info.owner != "" && info.owner == n.Owner {
+				return 82 + bonus
+			}
+			if info.module != "" && filepath.Join(filepath.Dir(g.paths[from.File]), info.module) == g.modules[n.File] {
+				return 50 + bonus
+			}
+			if n.local && n.File == from.File {
+				return 40 + bonus
+			}
+			if g.units[from.File].visible[n.File] && n.File != from.File && from.lang == native {
+				return 30 + bonus
+			}
+			if from.Owner != "" && from.Owner == n.Owner && info.why != "member" {
+				return 30 + bonus
+			}
+			if from.File == n.File && n.Owner == "" {
+				return 20 + bonus
+			}
+			return 10 + bonus
+		}
+		for _, id := range ids {
+			score := rank(g.Nodes[id])
+			if score > best {
+				best = score
+				count = 0
+			}
+			if score == best {
+				count++
+			}
+		}
+		if best < 0 {
+			continue
+		}
+		// Unknown receiver and several plausible classes: leave it unresolved.
+		if info.why == "member" && info.owner == "" && count > 1 {
+			g.Unresolved++
+			continue
+		}
+		for _, id := range ids {
+			if rank(g.Nodes[id]) != best {
+				continue
+			}
+			if len(g.Edges) >= maxEdges {
+				return tooLarge
+			}
+			why := info.why
+			if required != nil {
+				why = "interface"
+			} else if info.signature != "" && info.signature == g.Nodes[id].Signature && count == 1 {
+				why = "signature"
+			} else if count > 1 {
+				why = "ambiguous"
+			} else if why == "" && from.File != g.Nodes[id].File && g.units[from.File].visible[g.Nodes[id].File] {
+				why = "include"
+			}
+			if why == "" && info.arity > 0 && g.Nodes[id].arity == info.arity {
+				why = "arity"
+			}
+			if why == "" && from.File == g.Nodes[id].File && g.Nodes[id].local {
+				why = "local"
+			}
+			if why == "" && from.lang == native && strings.HasSuffix(g.paths[g.Nodes[id].File], ".h") && from.File != g.Nodes[id].File {
+				why = "header"
+			}
+			if why == "member" {
+				why = "uncertain"
+			}
+			if why != "" {
+				if g.Hints == nil {
+					g.Hints = map[int]string{}
+				}
+				g.Hints[len(g.Edges)] = why
+			}
+			g.Edges = append(g.Edges, [3]int{c.from, id, c.line})
+		}
+	}
+	return nil
+}
+
+// A field can be initialized to several functions in separate translation
+// units. Keep every observed binding, and report these edges as inferred.
+func (g *graph) bind(field, target string) {
+	if field == "" || target == "" || g.namesOnly {
+		return
+	}
+	if g.pointers == nil {
+		g.pointers = map[string][]string{}
+	}
+	list := g.pointers[field]
+	if len(list) >= 64 || len(g.pointers) >= maxCalls {
+		g.Unresolved++
+		return
+	}
+	for _, name := range list {
+		if name == target {
+			return
+		}
+	}
+	g.pointers[field] = append(list, target)
+}
+
+func (g *graph) expandBindings() error {
+	for i, c := range g.calls {
+		hint := g.refs[i]
+		if hint.why != "field" && hint.why != "parameter" {
+			continue
+		}
+		targets := g.pointers[c.name]
+		if hint.owner != "" && len(g.pointers[hint.owner+c.name]) > 0 {
+			targets = g.pointers[hint.owner+c.name]
+		}
+		if len(targets) == 0 {
+			g.Unresolved++
+			continue
+		}
+		for _, target := range targets {
+			if len(g.calls) >= maxCalls {
+				return tooLarge
+			}
+			g.annotated(c.from, c.line, target, ref{why: "pointer"})
+		}
+	}
+	return nil
+}

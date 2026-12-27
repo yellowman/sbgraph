@@ -1,0 +1,603 @@
+// Command sbgraph builds a bounded in-memory call graph from a single stream
+// of JSON source files. Paths are labels, never opened by the helper.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/scanner"
+	"time"
+)
+
+const (
+	maxFiles   = 200
+	maxBytes   = 8_000_000
+	maxSymbols = 30000
+	maxCalls   = 100000
+	maxEdges   = 100000
+)
+
+type file struct{ Path, Text string }
+type family int
+
+const (
+	native family = iota // C, C++ and assembly can share linker symbols.
+	golang
+	javascript
+	java
+	python
+	ruby
+	perl
+	ada
+	fortran
+)
+
+type node struct {
+	Signature       string `json:",omitempty"`
+	File, Line, End int
+	Name            string
+	arity           int
+	local           bool
+	lang            family
+	Kind            string `json:",omitempty"`
+	Owner           string `json:",omitempty"`
+}
+type call struct {
+	from, line int
+	name       string
+}
+type graph struct {
+	Flow         []flowSite     `json:",omitempty"`
+	Clipped      bool           `json:",omitempty"`
+	Cache        map[int][]byte `json:",omitempty"`
+	Dependencies [][2]int       `json:",omitempty"`
+	Nodes        []node
+	Edges        [][3]int // caller, callee, call line
+	calls        []call
+	modules      []string
+	paths        []string
+	Excluded     []int `json:",omitempty"`
+	Skipped      []int `json:",omitempty"`
+	units        []unit
+	refs         map[int]ref
+	Hints        map[int]string `json:",omitempty"`
+	Unresolved   int            `json:",omitempty"`
+	namesOnly    bool
+	pointers     map[string][]string
+}
+
+var tooLarge = errors.New("graph limit exceeded")
+
+func (g *graph) addCall(from, line int, name string) {
+	if !g.namesOnly && len(g.calls) <= maxCalls {
+		g.calls = append(g.calls, call{from, line, name})
+	}
+}
+
+func key(lang family, name string) string {
+	if lang == sqlLang || lang == vhdlLang || lang == ada || lang == fortran {
+		return strings.ToLower(name)
+	}
+	return name
+}
+
+// Track direct calls and simple local and struct callback assignments.
+func (g *graph) readC(index int, text string) error {
+	var s scanner.Scanner
+	s.Init(strings.NewReader(text))
+	s.Mode = scanner.ScanIdents | scanner.ScanStrings | scanner.ScanChars | scanner.ScanComments | scanner.SkipComments
+	s.Error = func(*scanner.Scanner, string) {}
+	var name, prev, prior string
+	var history [4]string
+	var pointer, rhs, lhs, initializer string
+	globals := map[string]string{}
+	types := map[string]string{}
+	lookup := func(name string) string {
+		if local := types[name]; local != "" {
+			return local
+		}
+		return globals[name]
+	}
+	receiver := func() string {
+		if prior == ">" {
+			return lookup(history[0])
+		}
+		return lookup(history[1])
+	}
+	aliases := map[string]string{}
+	params := map[string]string{}
+	var param uint32
+	var args []cArgs
+	var line, start, depth, parens, body, skip int
+	var local, assigned bool
+	lines := strings.Split(text, "\n")
+	for tok := s.Scan(); tok != scanner.EOF; tok = s.Scan() {
+		if s.Line <= skip {
+			continue
+		}
+		if tok == '#' {
+			skip = s.Line
+			for skip < len(lines) && strings.HasSuffix(strings.TrimSpace(lines[skip-1]), "\\") {
+				skip++
+			}
+			continue
+		}
+		word := s.TokenText()
+		if !g.namesOnly {
+			if tok == scanner.Ident {
+				scope := types
+				if depth == 0 && parens == 0 {
+					scope = globals
+				}
+				if prior == "struct" {
+					scope[word] = prev
+				} else if prev == "*" && history[1] == "struct" {
+					scope[word] = prior
+				}
+			}
+			if tok == '=' && depth == 0 {
+				initializer = lookup(prev)
+			}
+			if tok == ';' && depth == 0 {
+				initializer = ""
+			}
+			if rhs != "" {
+				if tok == ';' || tok == ',' || tok == '}' {
+					if strings.HasPrefix(lhs, ".") {
+						g.bind(lhs, rhs)
+						if initializer != "" {
+							g.bind(initializer+lhs, rhs)
+						}
+					} else if body >= 0 && depth > 0 {
+						aliases[lhs] = rhs
+					}
+				}
+				lhs, rhs = "", ""
+			}
+			if tok == '=' && prior != "=" && prev != "=" {
+				switch {
+				case prior == "." || prior == ">":
+					lhs = "." + prev
+				case pointer != "":
+					lhs = pointer
+				case line > 0 && body >= 0 && depth > 0:
+					lhs = prev
+				}
+			} else if lhs != "" && tok != '&' {
+				if tok == scanner.Ident {
+					rhs = word
+				} else {
+					lhs = ""
+				}
+			}
+			if tok == ')' && prior == "*" && history[1] == "(" && line > 0 {
+				pointer = prev
+				if depth == 0 && parens == 2 && name != "" && param < 32 {
+					params[prev] = cbSlot(native, name, param)
+				}
+			}
+			if tok == ';' || tok == '{' || tok == '}' {
+				pointer = ""
+			}
+		}
+		if depth == 0 {
+			switch tok {
+			case ',':
+				if parens == 1 {
+					param++
+				}
+			case '=':
+				if parens == 0 {
+					assigned = true
+				}
+			case ';':
+				name = ""
+				local = false
+				assigned = false
+				parens = 0
+			case '(':
+				if parens == 0 && name == "" && line > 0 && !assigned && prev != "__attribute__" && prev != "sizeof" {
+					if !strings.HasPrefix(prev, "RB_GENERATE") && !strings.HasPrefix(prev, "RB_PROTOTYPE") {
+						clear(params)
+						param = 0
+						name, start = prev, line
+					}
+				}
+				parens++
+			case ')':
+				if parens > 0 {
+					parens--
+				}
+			case '{':
+				depth = 1
+				body = -1
+				if name != "" && !assigned && parens == 0 {
+					if len(g.Nodes) >= maxSymbols {
+						return tooLarge
+					}
+					clear(aliases)
+					args = args[:0]
+					body = len(g.Nodes)
+					g.Nodes = append(g.Nodes, node{File: index, Line: start, Name: name, local: local, lang: native})
+				}
+				name = ""
+				local = false
+				assigned = false
+				parens = 0
+			case scanner.Ident:
+				if word == "static" && parens == 0 {
+					local = true
+				}
+			}
+		} else {
+			if body >= 0 && !g.namesOnly {
+				if len(args) > 0 {
+					args[len(args)-1].accept(g, tok, word)
+				}
+				if tok == '(' {
+					if len(args) > 256 {
+						return tooLarge
+					}
+					callee := ""
+					if line > 0 {
+						callee = prev
+					}
+					args = append(args, cArgs{name: callee})
+				} else if tok == ')' && len(args) > 0 {
+					args = args[:len(args)-1]
+				}
+			}
+			switch tok {
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 && body >= 0 {
+					g.Nodes[body].End = s.Line
+					clear(types)
+
+				}
+			case '(':
+				if body >= 0 {
+					switch {
+					case line > 0 && (prior == "." || prior == ">"):
+						g.annotated(body, line, "."+prev, ref{why: "field", owner: receiver()})
+					case line > 0 && params[prev] != "":
+						g.annotated(body, line, params[prev], ref{why: "parameter"})
+					case prev == ")" && history[1] == "*" && history[0] == "(" && params[prior] != "":
+						g.annotated(body, s.Line, params[prior], ref{why: "parameter"})
+					case line > 0 && aliases[prev] != "":
+						g.annotated(body, line, aliases[prev], ref{why: "pointer"})
+					case line > 0:
+						g.addCall(body, line, prev)
+					case prev == ")" && history[1] == "*" && history[0] == "(" && aliases[prior] != "":
+						g.annotated(body, s.Line, aliases[prior], ref{why: "pointer"})
+					}
+				}
+			}
+		}
+		history = [4]string{history[1], prior, prev, word}
+		prior, prev = prev, word
+		line = 0
+		if tok == scanner.Ident {
+			line = s.Line
+		}
+	}
+	if depth > 0 && body >= 0 {
+		g.Nodes = g.Nodes[:body]
+		for len(g.calls) > 0 && g.calls[len(g.calls)-1].from == body {
+			g.calls = g.calls[:len(g.calls)-1]
+		}
+	}
+	return nil
+}
+
+func goType(e ast.Expr) string {
+	switch t := e.(type) {
+	case *ast.Ident:
+		return t.Name
+	case *ast.StarExpr:
+		return goType(t.X)
+	case *ast.SelectorExpr:
+		return t.Sel.Name
+	case *ast.IndexExpr:
+		return goType(t.X)
+	}
+	return ""
+}
+
+func (g *graph) readGo(index int, text string) error {
+	fs := token.NewFileSet()
+	f, err := parser.ParseFile(fs, "", text, parser.SkipObjectResolution)
+	if err != nil {
+		return errors.New("incomplete Go source")
+	}
+	if !g.namesOnly {
+		g.units[index].goInterfaces(f)
+	}
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		if len(g.Nodes) >= maxSymbols {
+			return tooLarge
+		}
+		id := len(g.Nodes)
+		g.Nodes = append(g.Nodes, node{File: index, Line: fs.PositionFor(fn.Pos(), false).Line, End: fs.PositionFor(fn.End(), false).Line, Name: fn.Name.Name, lang: golang})
+		types := map[string]string{}
+		if fn.Recv != nil && len(fn.Recv.List) > 0 {
+			g.Nodes[id].Owner = goType(fn.Recv.List[0].Type)
+			g.Nodes[id].Signature = goSignature(fn.Type)
+		}
+		if g.namesOnly {
+			continue
+		}
+		for _, list := range []*ast.FieldList{fn.Recv, fn.Type.Params} {
+			if list == nil {
+				continue
+			}
+			for _, field := range list.List {
+				for _, v := range field.Names {
+					types[v.Name] = goType(field.Type)
+				}
+			}
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			if v, ok := n.(*ast.ValueSpec); ok && v.Type != nil {
+				for _, name := range v.Names {
+					types[name.Name] = goType(v.Type)
+				}
+			}
+			if a, ok := n.(*ast.AssignStmt); ok && len(a.Lhs) == len(a.Rhs) {
+				for i, l := range a.Lhs {
+					if dst, ok := l.(*ast.Ident); ok {
+						rhs := a.Rhs[i]
+						if addr, ok := rhs.(*ast.UnaryExpr); ok && addr.Op == token.AND {
+							rhs = addr.X
+						}
+						switch v := rhs.(type) {
+						case *ast.CompositeLit:
+							types[dst.Name] = goType(v.Type)
+						case *ast.Ident:
+							types[dst.Name] = types[v.Name]
+						}
+					}
+				}
+			}
+			if c, ok := n.(*ast.CallExpr); ok {
+				var ident *ast.Ident
+				var info ref
+				fun := c.Fun
+				switch v := fun.(type) {
+				case *ast.IndexExpr:
+					fun = v.X
+				case *ast.IndexListExpr:
+					fun = v.X
+				}
+				switch x := fun.(type) {
+				case *ast.Ident:
+					ident = x
+				case *ast.SelectorExpr:
+					ident = x.Sel
+					info.why = "member"
+					if obj, ok := x.X.(*ast.Ident); ok && types[obj.Name] != "" {
+						info = ref{owner: types[obj.Name], why: "receiver"}
+					}
+				}
+				if ident != nil {
+					g.annotated(id, fs.PositionFor(ident.Pos(), false).Line, ident.Name, info)
+				}
+			}
+			return true
+		})
+	}
+	return nil
+}
+
+func (g *graph) parse(f file, req request) error {
+	i := 0
+	var err error
+	first := len(g.Nodes)
+	ext := strings.ToLower(filepath.Ext(f.Path))
+	u := unit{}
+	if !g.namesOnly || len(req.Defines) > 0 {
+		f.Text = u.scan(ext, f.Text, req.Defines)
+	}
+	g.units = append(g.units, u)
+	if u.Excluded {
+		return nil
+	}
+	switch ext {
+	case ".c", ".h":
+		if ext == ".h" && (strings.Contains(f.Text, "class ") || strings.Contains(f.Text, "namespace ") || strings.Contains(f.Text, "template<")) {
+			err = g.readSyntax(i, f.Text, native)
+		} else {
+			err = g.readC(i, f.Text)
+		}
+	case ".js", ".jsx", ".mjs", ".cjs":
+		err = g.readSyntax(i, f.Text, javascript)
+	case ".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl":
+		err = g.readSyntax(i, f.Text, native)
+	case ".py", ".pyw", ".pyi":
+		err = g.readSyntax(i, f.Text, python)
+	case ".rb", ".rake", ".gemspec":
+		err = g.readSyntax(i, f.Text, ruby)
+	case ".pl", ".pm", ".t", ".psgi":
+		err = g.readSyntax(i, f.Text, perl)
+	case ".ads", ".adb", ".ada":
+		err = g.readSyntax(i, f.Text, ada)
+	case ".f", ".for", ".ftn", ".f77", ".f90", ".f95", ".f03", ".f08", ".f18":
+		err = g.readSyntax(i, f.Text, fortran)
+	case ".java":
+		err = g.readSyntax(i, f.Text, java)
+	case ".s", ".asm", ".nasm", ".masm", ".gas", ".inc", ".sx":
+		err = g.readAsm(i, f.Text)
+	case ".go":
+		err = g.readGo(i, f.Text)
+	default:
+		if lang, ok := extensions[ext]; ok {
+			err = g.readSyntax(i, f.Text, lang)
+		} else {
+			return errors.New("unsupported source")
+		}
+	}
+	if err != nil {
+		return err
+	}
+	// A static header definition can be compiled into any including unit.
+	// Keep it as a by-name candidate unless a file-local definition wins.
+	switch ext {
+	case ".h", ".hpp", ".hh", ".hxx", ".h++", ".ipp", ".tpp", ".inl":
+		for j := first; j < len(g.Nodes); j++ {
+			g.Nodes[j].local = false
+		}
+	}
+	return nil
+}
+func run(r io.Reader, w io.Writer) error {
+	input := &io.LimitedReader{R: r, N: maxBytes * 7}
+	d := json.NewDecoder(input)
+	var g graph
+	var req request
+	var pack packer
+	size, remaining := 0, cacheLimit
+	for i := 0; ; i++ {
+		var packet struct {
+			file
+			Facts     []byte
+			WantFacts bool
+			request
+		}
+		if err := d.Decode(&packet); err == io.EOF {
+			break
+		} else if err != nil {
+			return err
+		}
+		if i == 0 {
+			req = packet.request
+			g.namesOnly = req.Action == "query" || req.Action == "outline"
+		}
+		f := packet.file
+		g.paths = append(g.paths, f.Path)
+		g.modules = append(g.modules, module(f.Path))
+		size += len(f.Text)
+		if i >= maxFiles || size > maxBytes {
+			return tooLarge
+		}
+
+		part := graph{namesOnly: g.namesOnly}
+		if len(packet.Facts) > 0 {
+			if err := part.restore(packet.Facts); err != nil {
+				return err
+			}
+		} else if err := part.parse(f, req); err != nil {
+			if strings.ToLower(filepath.Ext(f.Path)) == ".go" && err != tooLarge {
+				g.Skipped = append(g.Skipped, i)
+				g.units = append(g.units, unit{})
+				continue
+			}
+			return err
+		} else if packet.WantFacts && remaining > 1024 {
+			if raw := part.freeze(&pack); len(raw) > 0 && len(raw) <= remaining {
+				if g.Cache == nil {
+					g.Cache = map[int][]byte{}
+				}
+				g.Cache[i] = raw
+				remaining -= len(raw)
+			}
+		}
+		if part.units[0].Excluded {
+			g.Excluded = append(g.Excluded, i)
+		}
+		if req.Action == "flow" {
+			text := f.Text
+			if len(req.Defines) > 0 {
+				var u unit
+				text = u.scan(strings.ToLower(filepath.Ext(f.Path)), text, req.Defines)
+			}
+			if err := g.trace(i, text, req.Symbol, part.Nodes); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := g.merge(&part, i); err != nil {
+			return err
+		}
+	}
+	if len(g.Skipped) > 0 && len(g.Skipped) == len(g.paths) {
+		return errors.New("no parseable source")
+	}
+	if input.N == 0 {
+		return tooLarge
+	}
+	if !g.namesOnly && req.Action != "flow" {
+		g.prepare(req)
+		if err := g.expandBindings(); err != nil {
+			return err
+		}
+		if err := g.link(req); err != nil {
+			return err
+		}
+	}
+	if req.Action == "dependencies" {
+		seen := map[[2]int]bool{}
+		for _, d := range g.Dependencies {
+			seen[d] = true
+		}
+		for _, e := range g.Edges {
+			pair := [2]int{g.Nodes[e[0]].File, g.Nodes[e[1]].File}
+			if pair[0] != pair[1] && !seen[pair] {
+				seen[pair] = true
+				g.Dependencies = append(g.Dependencies, pair)
+			}
+		}
+		g.Nodes = nil
+		g.Edges = nil
+		g.Hints = nil
+	} else {
+		g.project(req)
+	}
+	g.calls, g.refs = nil, nil
+	b, err := json.Marshal(g)
+	if err != nil {
+		return err
+	}
+	if len(b) > 4<<20 && g.Cache != nil {
+		g.Cache = nil
+		b, err = json.Marshal(g)
+		if err != nil {
+			return err
+		}
+	}
+	if len(b) > 4<<20 {
+		return tooLarge
+	}
+	_, err = w.Write(b)
+	return err
+}
+
+func main() {
+	timer := time.AfterFunc(14*time.Second, func() { os.Exit(124) })
+	defer timer.Stop()
+	var err error
+	if len(os.Args) == 2 && os.Args[1] == "--stream" {
+		if err = confine(); err == nil {
+			err = run(os.Stdin, os.Stdout)
+		}
+	} else {
+		err = cli(os.Args[1:], os.Stdout)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "sbgraph:", err)
+		os.Exit(2)
+	}
+}
