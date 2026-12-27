@@ -165,11 +165,26 @@ func (g *graph) prepare(r request) {
 		}
 		g.units[i].visible = seen
 	}
-	for k := range g.units {
-		for i, u := range g.units {
-			if u.visible[k] {
-				for j := range g.units[k].visible {
-					g.units[i].visible[j] = true
+	// Only C-family macro and header lookup needs transitive visibility.
+	// Traverse reachable includes, never the full file-by-file matrix.
+	for i, u := range g.units {
+		if len(u.visible) == 0 {
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(g.paths[i])) {
+		case ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".s":
+		default:
+			continue
+		}
+		todo := make([]int, 0, len(u.visible))
+		for j := range u.visible {
+			todo = append(todo, j)
+		}
+		for at := 0; at < len(todo); at++ {
+			for j := range g.units[todo[at]].visible {
+				if !u.visible[j] {
+					u.visible[j] = true
+					todo = append(todo, j)
 				}
 			}
 		}

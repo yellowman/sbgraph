@@ -18,11 +18,11 @@ import (
 )
 
 const (
-	maxFiles   = 200
-	maxBytes   = 8_000_000
-	maxSymbols = 30000
-	maxCalls   = 100000
-	maxEdges   = 100000
+	maxFiles   = 2048
+	maxBytes   = 32_000_000
+	maxSymbols = 80000
+	maxCalls   = 400000
+	maxEdges   = 250000
 )
 
 type file struct{ Path, Text string }
@@ -586,7 +586,7 @@ func run(r io.Reader, w io.Writer) error {
 }
 
 func main() {
-	timer := time.AfterFunc(14*time.Second, func() { os.Exit(124) })
+	timer := time.AfterFunc(75*time.Second, func() { os.Exit(124) })
 	defer timer.Stop()
 	var err error
 	if len(os.Args) == 2 && os.Args[1] == "--stream" {

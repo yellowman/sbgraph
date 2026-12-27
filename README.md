@@ -40,8 +40,8 @@ while text queries also print source. An empty result is a successful lookup.
 Invalid requests and size limits exit with status 2. Timeouts exit with 124.
 
 The directory reader skips symlinks, VCS metadata and common dependency and
-output directories. It stops above 50,000 directory entries, 200 source files
-or 8 MB of source. Run inside a sandbox when reading untrusted projects.
+output directories. It stops above 50,000 directory entries, 2,048 source files
+or 32 MB of source. Run inside a sandbox when reading untrusted projects.
 
 ## Coverage
 
@@ -122,28 +122,17 @@ structural references. The HDL readers do not elaborate a design.
 
 ## Execution
 
-Sourcebook runs one helper per request, sends one JSON source file per line
-through stdin and reads one bounded JSON result. Paths identify files in the
-stream. In stream mode the parser never opens them. On Linux the service launches the helper
-inside the isolated worker after dropping capabilities. On OpenBSD the helper
-pledges stdio before it reads input. Running the binary directly on Linux
-does not create a sandbox.
+The standalone command indexes up to 2,048 files, 32 MB of source,
+80,000 definitions, 400,000 calls and 250,000 edges in 75 seconds.
+The JSON graph has a 4 MiB output cap. Queries and outlines skip edge
+construction. A malformed Go file is named and skipped when usable files
+remain. Narrow the root if a limit is reached.
 
-The first record selects the action and symbol. Query and outline skip edge
-construction. Caller and callee lookups keep the requested edges. Impact
-keeps five incoming levels by default, adjustable from one to twelve. The service receives compact node indices and
-stores only the needed direction. A request can cover 200 files, 8 MB of
-source, 30,000 definitions and 100,000 calls or edges. The output cap is 4 MiB.
-The helper exits after 14 seconds to leave time for text search. A malformed Go file is named and skipped if other files remain usable.
-An over-limit graph falls back to text search. The 96 MiB Go heap target is a soft limit.
-Native grammar allocations also count against the worker process limit.
-
-During a turn Sourcebook hashes each file again on every lookup. The turn
-retains at most 400 compressed entries and 512 KiB of encoded payload. Keys
-include the workspace path, content, defines and whether calls were parsed.
-Only the confined helper decompresses facts, with a 2 MiB per-file ceiling.
-The helper rebuilds links after edits, deletions or path changes. The cache
-never goes into chat, PostgreSQL or a shared directory.
+The `--stream` mode reads path labels from stdin without opening them.
+On OpenBSD it pledges stdio. A Linux caller supplies its own sandbox.
+Sourcebook uses a separate stream-only build with smaller limits and
+caches compressed parse facts within one turn. The directory command
+takes a fresh snapshot on each invocation.
 
 ## License
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,5 +26,21 @@ func TestCommand(t *testing.T) {
 		if err := cli(append([]string{"-root", dir}, strings.Fields(tc.args)...), &buf); err != nil || !strings.Contains(buf.String(), tc.want) || strings.Contains(buf.String(), "ignored.py") {
 			t.Fatalf("%s: %v %s", tc.args, err, buf.String())
 		}
+	}
+}
+
+func TestDirectoryBeyondTwoHundredFiles(t *testing.T) {
+	dir := t.TempDir()
+	for i := 0; i < 350; i++ {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("src%03d.py", i)), []byte("# comment"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "z.py"), []byte("def last(): pass"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := cli([]string{"-root", dir, "query", "last"}, &buf); err != nil || !strings.Contains(buf.String(), "z.py:1") {
+		t.Fatalf("%v: %s", err, buf.String())
 	}
 }
