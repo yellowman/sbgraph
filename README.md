@@ -155,7 +155,10 @@ It does not expand macros or simulate values across clock edges.
 SQL and HDL edges can represent structural references. In Verilog, an
 instance edge connects the enclosing module to a candidate module definition.
 Generate loops produce one edge per source site. Both sides of a conditional
-generate can appear. The HDL readers do not elaborate a design.
+generate can appear. If a syntax tree has errors, a bounded token scan
+also looks for complete module ranges and named instances. Edges added by
+this heuristic carry the label `instance (recovered)`. The HDL readers do
+not elaborate a design.
 
 ## Execution
 

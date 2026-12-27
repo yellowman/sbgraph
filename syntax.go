@@ -112,6 +112,11 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 		return err
 	}
 	defer tree.Close()
+	root := tree.RootNode()
+	var moduleIDs map[int]int
+	if lang == verilogLang && root.HasError() {
+		moduleIDs = map[int]int{}
+	}
 	// Pass the active function by value so a nested function's calls do not
 	// leak into its parent. Limit nesting independently of input byte size.
 	moduleID := -1
@@ -182,6 +187,10 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 					for i := uint32(0); i < header.NamedChildCount(); i++ {
 						if c := header.NamedChild(i); c.Type() == "simple_identifier" {
 							name = identifier(c, data)
+							if moduleIDs != nil && name != "" {
+								// Leading attributes can start on another line.
+								moduleIDs[int(c.StartByte())] = len(g.Nodes)
+							}
 							break
 						}
 					}
@@ -316,5 +325,11 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 		}
 		return nil
 	}
-	return visit(tree.RootNode(), -1, "", 0, &scope{returns: g.units[index].Returns})
+	if err := visit(root, -1, "", 0, &scope{returns: g.units[index].Returns}); err != nil {
+		return err
+	}
+	if moduleIDs != nil {
+		return g.recoverVerilog(index, text, moduleIDs)
+	}
+	return nil
 }
