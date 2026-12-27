@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -13,12 +14,16 @@ import (
 	"strings"
 )
 
-const version = "1.3.1"
+//go:embed tool.json
+var toolSchema []byte
+
+const version = "1.3.2"
 const usage = `sbgraph [options] outline|dependencies
 sbgraph [options] instances [NAME]
 sbgraph [options] [-top MODULE] locate HIERARCHY
 sbgraph [options] query|callers|callees|impact|flow|macros SYMBOL
 sbgraph [options] search|explore QUERY
+sbgraph --tool-schema    print the model function declaration as JSON
 sbgraph --stream    read newline-separated JSON packets from stdin
 Options: -root DIR  -bounded  -json  -cache DIR  -stats  -limit N  -depth 1..12  -D NAME[=VALUE]  -U NAME  -I DIR  -version`
 
@@ -28,6 +33,7 @@ func cli(args []string, out io.Writer) error {
 	root := fs.String("root", ".", "source directory")
 	bounded := fs.Bool("bounded", false, "use sandbox graph limits")
 	raw := fs.Bool("json", false, "write JSON")
+	schema := fs.Bool("tool-schema", false, "print the model function declaration")
 	ver := fs.Bool("version", false, "print version")
 	cacheDir := fs.String("cache", "", "private cache directory")
 	stats := fs.Bool("stats", false, "report cache hits to stderr")
@@ -62,6 +68,10 @@ func cli(args []string, out io.Writer) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return err
+	}
+	if *schema {
+		_, err := out.Write(toolSchema)
 		return err
 	}
 	if *ver {

@@ -1,0 +1,63 @@
+{
+  "name": "code_map",
+  "description": "Map source and RTL. outline lists symbols, query shows a definition, search ranks names, explore adds source and call paths. callers and callees show direct calls, impact follows callers, dependencies maps file links. flow traces variables and signals, macros finds definitions and uses, instances lists RTL instances, locate maps a hierarchy or pin to source. Verify missing edges in source.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "outline",
+          "query",
+          "callers",
+          "callees",
+          "impact",
+          "dependencies",
+          "flow",
+          "search",
+          "explore",
+          "macros",
+          "instances",
+          "locate"
+        ]
+      },
+      "path": {
+        "type": "string",
+        "description": "Source directory relative to the project root."
+      },
+      "symbol": {
+        "type": "string",
+        "description": "Name, search words or locate path. Optional for instances. Omit for outline and dependencies."
+      },
+      "top": {
+        "type": "string",
+        "description": "Top module for locate."
+      },
+      "depth": {
+        "type": "integer",
+        "description": "Impact hops 1-12 (default 5). Explore hops 1-4 (default 2)."
+      },
+      "limit": {
+        "type": "integer",
+        "description": "Ranked matches 1-50. Search defaults to 10, explore to 3."
+      },
+      "defines": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Build flags such as DEBUG, !SIM, CORE=leaf."
+      },
+      "include_paths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Up to 16 relative include directories in search order."
+      }
+    },
+    "required": [
+      "action"
+    ]
+  }
+}

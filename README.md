@@ -18,6 +18,22 @@ go build -trimpath -o sbgraph .
 go install .
 ```
 
+## Model tools
+
+`sbgraph --tool-schema` prints the [code_map function declaration](tool.json)
+without indexing a project. Use it as a function declaration in your model
+adapter. The host supplies the allowed root, validates arguments and invokes
+sbgraph with an argument array. The declaration alone does not execute calls.
+
+Resolve `path` under the allowed root for `-root`. Pass `depth`, `limit` and
+`top` as the corresponding flags. Repeat `-I` for `include_paths` in order.
+Translate each `defines` entry to `-D NAME`, `-D NAME=value` or `-U NAME`
+for `!NAME`. Pass `--`, the action and any symbol last. Keep cache paths,
+resource limits and output format under host control.
+
+For example, `{"action":"explore","symbol":"render","limit":2,"depth":1}`
+maps to `sbgraph -limit 2 -depth 1 -- explore render`.
+
 ## Commands
 
 ```sh

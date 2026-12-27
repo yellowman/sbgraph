@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,5 +89,33 @@ func TestIncrementalDiscovery(t *testing.T) {
 	}
 	if text := runCLI("query", "save_row"); !strings.Contains(text, "return 1") {
 		t.Fatal(text)
+	}
+}
+
+func TestToolSchema(t *testing.T) {
+	var out bytes.Buffer
+	if err := cli([]string{"-root", "missing", "--tool-schema"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var tool struct {
+		Name, Description string
+		Parameters        struct {
+			Properties map[string]struct {
+				Enum        []string
+				Description string
+			}
+		}
+	}
+	if err := json.Unmarshal(out.Bytes(), &tool); err != nil {
+		t.Fatal(err)
+	}
+	props := tool.Parameters.Properties
+	if tool.Name != "code_map" || tool.Description == "" || strings.Join(props["action"].Enum, " ") != "outline query callers callees impact dependencies flow search explore macros instances locate" {
+		t.Fatal(out.String())
+	}
+	for _, key := range []string{"symbol", "path", "top", "depth", "limit", "defines", "include_paths"} {
+		if props[key].Description == "" {
+			t.Errorf("missing guidance for %s", key)
+		}
 	}
 }
