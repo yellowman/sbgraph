@@ -10,7 +10,7 @@ from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from compare_locate import attribution, classify, compare, failed, restoration, source_delta
-from record_locate import COLUMNS, digest, inventory, lookup
+from record_locate import COLUMNS, digest, inventory, lookup, lookup_object
 
 
 class TestLocateComparison(unittest.TestCase):
@@ -121,13 +121,15 @@ class TestLocateComparison(unittest.TestCase):
     def test_signal_churn_and_flags_survive_equal_totals(self):
         a = attribution(dict(location={'Ambiguous': True}, sites=[['rtl.v', 7, 'a', 'q', 'write']],
                              recovered=[['rtl.v', 3, 'top', '', 'u', 'a']]))
-        b = attribution(dict(location={'Inferred': True}, sites=[['rtl.v', 7, 'b', 'q', 'write']],
+        b = attribution(dict(location={'Inferred': True, 'ScopeRecovered': True, 'SitesRecovered': True}, sites=[['rtl.v', 7, 'b', 'q', 'write']],
                              recovered=[['rtl.v', 4, 'top', '', 'u', 'b']]))
         counts = Counter()
         delta = source_delta(counts, a, b)
         self.assertEqual(delta['lost_candidates'], [('rtl.v', 'a', 'q')])
         self.assertEqual(delta['gained_candidates'], [('rtl.v', 'b', 'q')])
         self.assertEqual(counts['ambiguous_off'], 1)
+        self.assertEqual(counts['scope_recovered_on'], 1)
+        self.assertEqual(counts['sites_recovered_on'], 1)
         self.assertEqual(counts['inferred_on'], 1)
         self.assertEqual(counts['lost_recovered_sites'], 1)
         self.assertEqual(counts['gained_recovered_sites'], 1)
@@ -135,11 +137,20 @@ class TestLocateComparison(unittest.TestCase):
 
     def test_mismatched_sources_flags_and_incomplete_files_fail(self):
         self.write(self.before)
-        for change in ({'sources': {}}, {'flags': ['-D', 'ALTER']}, {'finish': False}):
+        for change in ({'sources': {}}, {'flags': ['-D', 'ALTER']}, {'primitive_hints': ['DSP48E2']}, {'finish': False}):
             self.after.unlink(missing_ok=True)
             self.write(self.after, **change)
             with self.assertRaises(ValueError):
                 self.run_pair()
+
+    @patch('record_locate.lookup')
+    def test_only_selected_primitive_pins_get_type_hints(self, query):
+        for row in self.rows:
+            lookup_object(['sbgraph'], row, ['child', 'RAMD32'])
+            expected = ['sbgraph', '-primitive', 'RAMD32'] if row is self.rows[3] else ['sbgraph']
+            query.assert_called_with(expected, row['name'])
+        lookup_object(['sbgraph'], self.rows[3], [])
+        query.assert_called_with(['sbgraph'], 'b/DP/WADR0')
 
     @patch('record_locate.subprocess.run')
     def test_tool_errors_are_not_syntax_rejections(self, run):
@@ -149,6 +160,11 @@ class TestLocateComparison(unittest.TestCase):
         self.assertEqual(run.call_args.args[0][-1], 'a/CE')
         run.return_value = CompletedProcess([], 2, '', 'sbgraph: expected hierarchy names with optional numeric indices')
         self.assertIn('rejected', lookup(['sbgraph'], 'a[0]_i_1/O'))
+        diagnostic = run.return_value.stderr
+        for stdout, stderr in [('', diagnostic + '\ncache error'), ('partial', diagnostic)]:
+            run.return_value = CompletedProcess([], 2, stdout, stderr)
+            with self.assertRaises(ValueError):
+                lookup(['sbgraph'], 'a[0]_i_1/O')
 
 
 if __name__ == '__main__':

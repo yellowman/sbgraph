@@ -23,7 +23,7 @@ sbgraph [options] references|implementations SYMBOL
 sbgraph [options] affected FILE [FILE ...]
 sbgraph [options] context "TASK"
 sbgraph [options] instances [NAME]
-sbgraph [options] [-top MODULE] locate HIERARCHY
+sbgraph [options] [-top MODULE] [-primitive TYPE] locate HIERARCHY
 sbgraph [options] macros [SYMBOL]
 sbgraph [options] query|callers|callees|impact SYMBOL
 sbgraph [options] [-offset N] [-page-bytes N] flow SYMBOL
@@ -47,6 +47,7 @@ func cli(args []string, out io.Writer) error {
 	req := request{Defines: map[string]bool{}}
 	fs.StringVar(&req.Program, "program", "", "literal BSD Makefile PROG")
 	fs.StringVar(&req.Top, "top", "", "enclosing top module for locate")
+	fs.StringVar(&req.Primitive, "primitive", "", "Vivado REF_NAME of the terminal pin's parent for locate")
 	fs.IntVar(&req.Limit, "limit", 0, "ranked result limit")
 	fs.IntVar(&req.Depth, "depth", 0, "impact depth")
 	fs.Func("D", "defined flag or identifier alias", func(v string) error {
@@ -97,6 +98,9 @@ func cli(args []string, out io.Writer) error {
 	req.Symbol = fs.Arg(1)
 	if req.Top != "" && req.Action != "locate" {
 		return errors.New("-top applies to locate")
+	}
+	if req.Primitive != "" && req.Action != "locate" {
+		return errors.New("-primitive applies to locate")
 	}
 	if req.Limit < 0 || req.Limit > 50 {
 		return errors.New("limit must be between 1 and 50")
@@ -452,6 +456,18 @@ func render(out io.Writer, root *os.Root, paths []string, g *graph, r request) e
 		}
 		if p.Tail != "" {
 			fmt.Fprintf(out, "Remaining %s\n", p.Tail)
+		}
+		if p.Pin != "" {
+			fmt.Fprintf(out, "Pin %s\n", p.Pin)
+		}
+		if p.Opaque {
+			fmt.Fprintln(out, "Synthesized cell (no RTL signal inferred)")
+		}
+		if p.ScopeRecovered {
+			fmt.Fprintln(out, "Recovered named block scope")
+		}
+		if p.SitesRecovered {
+			fmt.Fprintln(out, "Recovered source site or boundary")
 		}
 		if p.Inferred {
 			fmt.Fprintln(out, "Inferred FSM state candidate (bit mapping unknown)")

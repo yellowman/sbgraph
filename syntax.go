@@ -153,8 +153,24 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 			}
 		}
 		switch kind {
+		case "generate_block":
+			if lang == verilogLang && !g.namesOnly && active >= 0 && g.Nodes[active].Kind == "module_declaration" {
+				id := syntaxChild(n, 0)
+				if !id.IsNull() && id.Type() == "generate_block_identifier" && !id.IsMissing() {
+					u := &g.units[index]
+					if len(u.GenerateBlocks) >= maxCalls {
+						return exceeded("generate_blocks", len(u.GenerateBlocks)+1, maxCalls).at("", int(n.StartPoint().Row)+1)
+					}
+					u.GenerateBlocks = append(u.GenerateBlocks, generateBlock{
+						Owner: g.Nodes[active].Name, Scope: generateScope(id, data), Start: int(n.StartByte()), End: int(n.EndByte()),
+					})
+				}
+			}
 		case "variable_decl_assignment", "net_decl_assignment", "port_identifier":
 			if lang == verilogLang && !g.namesOnly {
+				if kind == "variable_decl_assignment" && n.Parent().Parent().Type() == "struct_union_member" {
+					break
+				}
 				// Preserve source offsets for flow without retaining the tree.
 				// A named port connection is a use, not a declaration.
 				if kind == "port_identifier" {
@@ -164,7 +180,7 @@ func (g *graph) readSyntax(index int, text string, lang family) error {
 					}
 				}
 				id := syntaxChild(n, 0)
-				if !id.IsNull() && id.Type() == "simple_identifier" && !id.IsMissing() {
+				if !id.IsNull() && id.Type() == "simple_identifier" && !id.IsMissing() && !simpleHDLType(atom(id, data)) {
 					u := &g.units[index]
 					if len(u.VerilogDecls) >= maxCalls {
 						return exceeded("verilog_declarations", len(u.VerilogDecls)+1, maxCalls).at("", int(n.StartPoint().Row)+1)

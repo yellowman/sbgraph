@@ -391,10 +391,43 @@ path itself is optional.
   Examples include `RAMA/WADR0`, `RAMH/ADR0`, `mem_reg_uram_8/ADDR_A[0]`
   and `DSP_A_B_DATA_INST/A[13]`. An ordinary `tile/A[13]` stays in the
   hierarchy. Pin recognition alone does not establish a source match.
-- The final register can include field names and replica suffixes after
-  indices, as in `foo_reg[3]_rep__6/Q` or `cmd_q_reg[epoch][10]/D`.
+- A label such as `g_reg` or `RAMA` can also introduce a generate block.
+  When the source names the block, `u/g_reg/q` and `u/g_reg/q_reg/D`
+  use that block's declaration and sites, not another block's `q`. A write
+  in the selected block or an unshadowed descendant can link to an
+  enclosing declaration. `Location.ScopeRecovered` marks a block recovered
+  from tokens, for example when a macro breaks the syntax tree. A longer
+  connected child chain also wins over a disconnected pin-like suffix.
+- `Location.SitesRecovered` flags a declaration recovered from a simple
+  typed statement or a site following a recovered function/task boundary.
+  Multiple declarations within one module are ambiguous, including same-name
+  variables in unnamed blocks. No implicit generate numbering is inferred.
+- Lookup follows writes to explicitly selected packed members, their parents
+  and the whole register. For example, `cmd_reg[b][bank][1]` includes writes
+  to `cmd.b.bank`, `cmd.b` and `cmd`, but not `cmd.a.bank`. Numeric selectors
+  do not prove a particular bit. A concatenated assignment reports the starting
+  line of the assignment, not an index expression as a destination.
+- When Vivado names a DSP like an ordinary register, supply the parent
+  cell's `REF_NAME` explicitly, for example
+  `sbgraph -primitive DSP48E2 locate 'prod_q_reg[0]/A[13]'`.
+  The stream field is `Primitive`. This restricts the lookup to known
+  ports of that type and checks bit ranges. An unknown type is an error;
+  an unrecognized port stays in the tail without a signal candidate.
+  A connected child still wins and marks a conflict with a supplied
+  pin interpretation as ambiguous. Omit the option for bare cells.
+  The port lists in `vivado.go` are not a complete device library.
+- Scalar and indexed registers accept the same replica suffixes: `_rep`,
+  `_rep__6`, `_replica` and `_replica_3`. Examples include `foo_reg_rep/C`,
+  `foo_reg[3]_rep__6/Q` and `cmd_q_reg[epoch][10]/D`. If both a scalar
+  replica's literal name and its base resolve, both remain candidates.
   The path, terminal spelling and pin stay intact. Only the source lookup
   uses `foo` or `cmd_q`. Intermediate components still require numeric indices.
+- Indexed synthesis logic such as `word_reg[2]_i_1`, `bus[ready]_INST_0`
+  and `word_reg[2]_rep__3_i_1` is retained as an opaque terminal cell.
+  `Location.Opaque` means that the spelling was accepted, not that a
+  source register was found. No suffix is peeled to invent a candidate.
+  For stream lookups, include the same source text and build flags with
+  cached HDL facts. Refresh old facts before using the updated parser.
 - If ordinary lookup fails for `FSM_sequential_st_reg[1]_rep/D`, locate
   can suggest `st` in the resolved module. It requires one declaration and
   at least one write under the supplied build flags. Set `-D` and `-U` for
@@ -404,8 +437,8 @@ path itself is optional.
   on each instance for parser recovery.
 - `Flow` shows candidate declarations and writes in the selected module,
   using the literal cell name or common register, replica and memory
-  suffixes. These are module-level hints, including when part of the tail
-  still names a generate block. Check the scope and bit selections. A
+  suffixes. These are source hints, not elaboration. Check the scope,
+  competing definitions, omitted hierarchy and bit selections. A
   synthesized cell can be renamed, combined, duplicated or vendor-owned.
 
 Join the result back to the original path in the tool report. Take fanout,

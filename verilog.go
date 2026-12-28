@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"text/scanner"
 )
@@ -12,6 +13,38 @@ type verilogToken struct {
 	kind         rune
 	name         string
 	line, column int
+	offset       int
+}
+
+func (u *unit) recoveredSite(offset int) bool {
+	index := sort.Search(len(u.RecoveredSites), func(index int) bool { return u.RecoveredSites[index][1] > offset })
+	return index < len(u.RecoveredSites) && u.RecoveredSites[index][0] <= offset
+}
+
+func (u *unit) recordRecovery(start, end int) {
+	last := len(u.RecoveredSites) - 1
+	if last >= 0 && start <= u.RecoveredSites[last][1] {
+		u.RecoveredSites[last][1] = max(end, u.RecoveredSites[last][1])
+	} else {
+		u.RecoveredSites = append(u.RecoveredSites, [2]int{start, end})
+	}
+}
+
+func simpleHDLType(name string) bool {
+	return name == "logic" || name == "reg" || name == "bit" || name == "wire"
+}
+
+func declarationName(words [5]verilogToken, aliases map[string]bool, continued bool) bool {
+	if words[4].kind != scanner.Ident || !simpleName(words[4].name) || simpleHDLType(words[4].name) {
+		return false
+	}
+	if continued && words[3].kind == 0 {
+		return true
+	}
+	if !simpleHDLType(words[3].name) && !aliases[words[3].name] {
+		return false
+	}
+	return words[2].kind == 0 || words[2].name == "end" || strings.HasPrefix(words[2].name, "`")
 }
 
 // Lists are represented by their opening delimiter. The fixed suffix
@@ -86,12 +119,27 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 	var previous verilogToken
 	var header, skip bool
 	var depth, nameOffset int
+	type block struct{ prefix, start int }
 	type position struct {
 		depth  int
-		blocks []int
+		blocks []block
 		scope  string
 	}
-	var blocks []int
+	var blocks []block
+	byOffset := make(map[int]int)
+	for index, parsed := range u.GenerateBlocks {
+		byOffset[parsed.Start] = index
+	}
+	var recovered []generateBlock
+	var extraDecls, functions []int
+	for index, item := range g.Nodes {
+		if item.Kind == "function_body_declaration" || item.Kind == "task_body_declaration" {
+			functions = append(functions, index)
+		}
+	}
+	var continued bool
+	var aliases map[string]bool
+	var subroutine string
 	var scope string
 	var branches []position
 	var words [5]verilogToken
@@ -149,6 +197,8 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		if word == "module" || word == "macromodule" {
 			mod = node{File: index, lang: verilogLang, Kind: "module_declaration", Line: s.Line, begin: s.Offset}
 			instances = instances[:0]
+			recovered = recovered[:0]
+			aliases, continued, subroutine = make(map[string]bool), false, ""
 			previous, blocks, scope = verilogToken{}, nil, ""
 			header, skip, depth = false, false, 0
 			t := s.Scan()
@@ -171,8 +221,38 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 		if mod.Name == "" {
 			continue
 		}
+		switch word {
+		case "function", "task":
+			subroutine = word
+		case "endfunction", "endtask":
+			if subroutine != "" && word == "end"+subroutine {
+				for len(functions) > 0 && g.Nodes[functions[0]].begin < s.Offset {
+					body := &g.Nodes[functions[0]]
+					functions = functions[1:]
+					if body.Kind == subroutine+"_body_declaration" && body.End > s.Line && len(branches) == 0 {
+						u.recordRecovery(s.Offset+len(word), body.stop)
+						body.stop, body.End = s.Offset+len(word), s.Line
+					}
+				}
+				subroutine = ""
+			}
+		}
 		if word == "endmodule" {
 			if header {
+				for _, candidate := range recovered {
+					if pos, ok := byOffset[candidate.Start]; ok {
+						parsed := u.GenerateBlocks[pos]
+						if parsed.Owner == candidate.Owner && (parsed.End != candidate.End || parsed.Scope != candidate.Scope) {
+							u.GenerateBlocks[pos] = candidate
+						}
+					} else {
+						if len(u.GenerateBlocks) >= maxCalls {
+							return exceeded("generate_blocks", len(u.GenerateBlocks)+1, maxCalls).at("", s.Line)
+						}
+						byOffset[candidate.Start] = len(u.GenerateBlocks)
+						u.GenerateBlocks = append(u.GenerateBlocks, candidate)
+					}
+				}
 				id, ok := moduleIDs[nameOffset]
 				if !ok {
 					if len(g.Nodes) >= maxSymbols {
@@ -232,6 +312,23 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 			}
 		}
 		if tok == ';' || tok == ',' {
+			simpleAlias := words[2].name == "typedef" && simpleHDLType(words[3].name)
+			enumAlias := words[0].name == "typedef" && words[1].name == "enum" && simpleHDLType(words[2].name) && words[3].kind == '{'
+			if tok == ';' && (simpleAlias || enumAlias) && words[4].kind == scanner.Ident && len(aliases) < maxSymbols {
+				aliases[words[4].name] = true
+			}
+			isDecl := header && !skip && !g.namesOnly && subroutine == "" && declarationName(words, aliases, continued)
+			if isDecl {
+				offset := words[4].offset
+				if _, ok := slices.BinarySearch(u.VerilogDecls, offset); !ok {
+					if len(u.VerilogDecls)+len(extraDecls) >= maxCalls {
+						return exceeded("verilog_declarations", len(u.VerilogDecls)+len(extraDecls)+1, maxCalls).at("", s.Line)
+					}
+					extraDecls = append(extraDecls, offset)
+					u.recordRecovery(offset, offset+1)
+				}
+			}
+			continued = isDecl && tok == ','
 			if header && !skip && !g.namesOnly {
 				typ, ok := instanceType(words)
 				additional := !ok && previous.name != "" && words[2].kind == 0 && words[3].kind == scanner.Ident && words[4].kind == '('
@@ -261,9 +358,16 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 			if len(blocks) >= 256 {
 				return exceeded("block_depth", len(blocks)+1, 256).at("", s.Line)
 			}
-			blocks = append(blocks, len(scope))
+			blocks = append(blocks, block{len(scope), s.Offset})
 		} else if word == "end" && len(blocks) > 0 {
-			scope = scope[:blocks[len(blocks)-1]]
+			open := blocks[len(blocks)-1]
+			if !g.namesOnly && len(scope) > open.prefix {
+				if len(recovered) >= maxCalls {
+					return exceeded("generate_blocks", len(recovered)+1, maxCalls).at("", s.Line)
+				}
+				recovered = append(recovered, generateBlock{mod.Name, scope, open.start, s.Offset + len(word), true})
+			}
+			scope = scope[:open.prefix]
 			blocks = blocks[:len(blocks)-1]
 		} else if words[4].kind == ':' && words[3].name == "begin" && tok == scanner.Ident && len(word) <= 256 {
 			if scope != "" {
@@ -276,7 +380,12 @@ func (g *graph) recoverVerilog(index int, text string, moduleIDs map[int]int) er
 			tok, word = 0, ""
 		}
 		copy(words[:], words[1:])
-		words[4] = verilogToken{tok, word, s.Line, column}
+		words[4] = verilogToken{tok, word, s.Line, column, s.Offset}
 	}
+	if len(extraDecls) > 0 {
+		u.VerilogDecls = append(u.VerilogDecls, extraDecls...)
+		slices.Sort(u.VerilogDecls)
+	}
+	slices.SortFunc(u.GenerateBlocks, func(a, b generateBlock) int { return a.Start - b.Start })
 	return nil
 }

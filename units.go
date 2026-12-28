@@ -12,6 +12,9 @@ type unit struct {
 	Bases            []baseSite                   `json:",omitempty"`
 	App              []appSite                    `json:",omitempty"`
 	VerilogDecls     []int                        `json:",omitempty"`
+	RecoveredSites   [][2]int                     `json:",omitempty"`
+	GenerateBlocks   []generateBlock              `json:",omitempty"`
+	VerilogProfile   string                       `json:",omitempty"`
 	Package          string                       `json:",omitempty"`
 	Interfaces       map[string]map[string]string `json:",omitempty"`
 	Excluded         bool                         `json:",omitempty"`

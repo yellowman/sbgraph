@@ -18,7 +18,7 @@ from pathlib import Path
 # A bad flag, tool failure or resource limit invalidates the run.
 REJECTIONS = (
     'expected hierarchy names with optional numeric indices',
-    'expected numeric indices outside the terminal register',
+    'expected numeric indices outside the terminal register, and valid field, bit or replica suffixes on it',
     'expected a hierarchy path with 1 to 128 components',
 )
 COLUMNS = 'kind name cell ref_name primitive ref_pin_name direction'.split()
@@ -78,7 +78,7 @@ def lookup(command, name):
     proc = subprocess.run([*command, '--', 'locate', name], text=True, capture_output=True)
     if proc.returncode:
         message = proc.stderr.strip().removeprefix('sbgraph: ')
-        if proc.returncode == 2 and message.startswith(REJECTIONS):
+        if proc.returncode == 2 and not proc.stdout.strip() and message in REJECTIONS:
             return {'rejected': message}
         raise ValueError(f'locate {name}: {message} (exit {proc.returncode})')
     graph = json.loads(proc.stdout)
@@ -95,13 +95,19 @@ def lookup(command, name):
     return dict(location=loc, sites=sites, recovered=recovered, clipped=bool(graph.get('Clipped')))
 
 
+def lookup_object(command, row, primitives):
+    if row['kind'] == 'pin' and row['primitive'] == '1' and row['ref_name'] in primitives:
+        command = [*command, '-primitive', row['ref_name']]
+    return lookup(command, row['name'])
+
+
 def record(args):
     binary = shutil.which(args.sbgraph)
     if not binary:
         raise ValueError(f'sbgraph executable not found: {args.sbgraph}')
     exe = Path(binary).resolve()
     manifest = dict(format=1, top=args.top, flags=args.flags, inventory=digest(args.objects),
-                    cached=not args.no_cache,
+                    cached=not args.no_cache, primitive_hints=sorted(set(args.hint_primitive)),
                     sources=sources(args.root), binary=digest(exe),
                     version=subprocess.check_output([str(exe), '-version'], text=True).strip())
     if not manifest['sources']:
@@ -116,7 +122,7 @@ def record(args):
             rows = inventory(args.objects)
             count = 0
             while batch := list(itertools.islice(rows, 512 if count else 1)):
-                results = pool.map(lambda item: lookup(command, item['name']), batch)
+                results = pool.map(lambda item: lookup_object(command, item, manifest['primitive_hints']), batch)
                 for row, result in zip(batch, results):
                     print(json.dumps([row['name'], result], separators=(',', ':')), file=out)
                     count += 1
@@ -143,6 +149,8 @@ def main():
     p.add_argument('--sbgraph', default='sbgraph')
     p.add_argument('--jobs', type=int, default=1)
     p.add_argument('--no-cache', action='store_true', help='run each lookup without a disk index')
+    p.add_argument('--hint-primitive', action='append', default=[], metavar='REF_NAME',
+                   help='supply this parent type for matching primitive pins only; repeat for other types')
     p.add_argument('-D', '-U', '-I', action=BuildFlag, dest='flags', default=[], metavar='VALUE')
     args = p.parse_args()
     try:

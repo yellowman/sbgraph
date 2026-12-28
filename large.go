@@ -119,7 +119,7 @@ func (g *graph) edgeLimit() int {
 func directoryGraph(root *os.Root, paths []string, r request, cache *snapshot, bounded bool) (graph, error) {
 	g := graph{programs: programIndex(root, paths, r), large: !bounded, paths: paths, namesOnly: cache == nil && (r.Action == "outline" || r.Action == "query" || r.Action == "search")}
 	if r.Action == "locate" {
-		p, err := parseEndpoint(r.Symbol, r.Top)
+		p, err := parseLocation(r.Symbol, r.Top, r.Primitive)
 		if err != nil {
 			return g, err
 		}

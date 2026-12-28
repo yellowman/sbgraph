@@ -95,6 +95,8 @@ type graph struct {
 	Matches                     []match        `json:",omitempty"`
 	Total                       int            `json:",omitempty"`
 	Flow                        []flowSite     `json:",omitempty"`
+	flowOffsets                 []int
+	flowFields                  []string
 	Clipped                     bool           `json:",omitempty"`
 	Cache                       map[int][]byte `json:",omitempty"`
 	Dependencies                [][2]int       `json:",omitempty"`
@@ -455,6 +457,13 @@ func (g *graph) readGo(index int, text string) error {
 	return nil
 }
 
+const hdlFactsVersion = "generate-v3"
+
+func (r request) verilogProfile() string {
+	flags, _ := json.Marshal([]any{r.Defines, r.Values})
+	return fmt.Sprintf("%s:%x", hdlFactsVersion, sha256.Sum256(flags))
+}
+
 func (g *graph) parse(f file, req request) error {
 	i := 0
 	var err error
@@ -466,6 +475,7 @@ func (g *graph) parse(f file, req request) error {
 	u := unit{}
 	if extensions[ext] == verilogLang && !g.namesOnly {
 		u.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(f.Text)))
+		u.VerilogProfile = req.verilogProfile()
 	}
 	if !g.namesOnly || len(req.Defines) > 0 || directiveMark(ext) != 0 {
 		f.Text = u.scan(ext, f.Text, req)
@@ -553,8 +563,11 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 			if req.Offset < 0 || req.Offset > 1000000000 || (req.Offset > 0 && !pageable(req.Action)) || req.Limit > 50 || req.Limit < 0 {
 				return errors.New("invalid result page")
 			}
+			if req.Primitive != "" && req.Action != "locate" {
+				return errors.New("Primitive applies to locate")
+			}
 			if req.Action == "locate" {
-				p, err := parseEndpoint(req.Symbol, req.Top)
+				p, err := parseLocation(req.Symbol, req.Top, req.Primitive)
 				if err != nil {
 					return err
 				}
@@ -571,6 +584,9 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		}
 		if size > maxBytes {
 			return exceeded("source_bytes", size, maxBytes).at(f.Path, 0)
+		}
+		if req.Action == "locate" && len(packet.Facts) > 0 && f.Text == "" && extensions[strings.ToLower(filepath.Ext(f.Path))] == verilogLang {
+			return errors.New("locate needs source text with cached HDL facts")
 		}
 		if req.Action == "references" {
 			if f.Text == "" && len(packet.Facts) > 0 {
@@ -608,6 +624,12 @@ func runIndex(r io.Reader, w io.Writer, cache *snapshot) error {
 		} else if len(packet.Facts) > 0 {
 			if err := part.restore(&pack, packet.Facts); err != nil {
 				return sourceError(f.Path, err)
+			}
+			if g.Location != nil && extensions[strings.ToLower(filepath.Ext(f.Path))] == verilogLang {
+				u := &part.units[0]
+				if u.Digest != fmt.Sprintf("%x", sha256.Sum256([]byte(f.Text))) || u.VerilogProfile != req.verilogProfile() {
+					return errors.New("cached HDL facts do not match source text or build flags; refresh facts")
+				}
 			}
 		} else if err := part.parse(f, req); err != nil {
 			if strings.ToLower(filepath.Ext(f.Path)) == ".go" && !errors.Is(err, tooLarge) {

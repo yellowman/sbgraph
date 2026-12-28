@@ -113,7 +113,7 @@ func TestToolSchema(t *testing.T) {
 	if tool.Name != "code_map" || tool.Description == "" || strings.Join(props["action"].Enum, " ") != "outline query callers callees impact dependencies flow search explore macros instances locate references implementations cycles affected context unresolved" {
 		t.Fatal(out.String())
 	}
-	for _, key := range []string{"symbol", "path", "top", "depth", "limit", "offset", "program", "defines", "include_paths"} {
+	for _, key := range []string{"symbol", "path", "top", "primitive", "depth", "limit", "offset", "program", "defines", "include_paths"} {
 		if props[key].Description == "" {
 			t.Errorf("missing guidance for %s", key)
 		}

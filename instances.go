@@ -24,6 +24,12 @@ type instanceSite struct {
 	OwnerMacro, TypeMacro, NameMacro *macroRef `json:",omitempty"`
 }
 
+type generateBlock struct {
+	Owner, Scope string
+	Start, End   int
+	Recovered    bool `json:",omitempty"`
+}
+
 func (s instanceSite) localPath() string {
 	if s.Scope == "" {
 		return s.Name

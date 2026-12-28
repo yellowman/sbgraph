@@ -49,6 +49,14 @@ Every cached run starts with a separate private index. Use a new output
 file or directory for each command. Interrupted recordings lack the
 completion record and cannot pass comparison.
 
+The default run is blind: it does not pass the expected type or pin to
+`locate`. For a separate test of an ambiguous macro name, add
+`--hint-primitive DSP48E2` to both recordings. This supplies the recorded
+`REF_NAME` only for pins of that primitive, never the expected port,
+direction, bare cells or module ports. Repeat for other supported types.
+Recordings with different hint sets cannot be compared. Do not count
+typed results as blind matches.
+
 ## Read the results
 
 - `summary.json` keeps **primitive pins**, **module ports** and **bare cells**
@@ -116,4 +124,4 @@ For a separate positive control on inference, repeat with
 in place of `-flatten_hierarchy none`. Check that the implementation
 actually emitted state registers and the baseline reported inferred sites.
 Synthesis names depend on the Vivado version. Run the Python checks with
-`python3 -B -m unittest -q test_compare_locate`.
+`python3 -B -m unittest -q test_compare_locate test_trace_vivado_controls`.

@@ -15,6 +15,7 @@ type request struct {
 	profileFlags   []string
 	Action, Symbol string
 	Top            string
+	Primitive      string
 	Defines        map[string]bool
 	Values         map[string]string
 	Depth          int

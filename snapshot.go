@@ -42,7 +42,7 @@ func loadSnapshot(dir, root string, r request) (*snapshot, error) {
 		return nil, err
 	}
 	flags, _ := json.Marshal([]any{r.Defines, r.Values})
-	c := &snapshot{dir: dir, prefix: version + "\x00" + base + "\x00" + string(flags) + "\x00", entries: map[string][]byte{}, live: map[string]bool{}}
+	c := &snapshot{dir: dir, prefix: version + "\x00" + hdlFactsVersion + "\x00" + base + "\x00" + string(flags) + "\x00", entries: map[string][]byte{}, live: map[string]bool{}}
 	f, err := os.Open(filepath.Join(dir, "sbgraph.cache"))
 	if os.IsNotExist(err) {
 		return c, nil

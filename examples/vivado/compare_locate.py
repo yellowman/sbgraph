@@ -54,6 +54,9 @@ def attribution(result):
     loc = result.get('location', {})
     return dict(candidates=signals, sites=sites, signals=set(loc.get('Signals', [])),
                 recovered_sites={tuple(site) for site in result.get('recovered', [])},
+                opaque=bool(loc.get('Opaque')),
+                scope_recovered=bool(loc.get('ScopeRecovered')),
+                sites_recovered=bool(loc.get('SitesRecovered')),
                 ambiguous=bool(loc.get('Ambiguous')), inferred=bool(loc.get('Inferred')),
                 recovered=bool(result.get('recovered')), clipped=bool(result.get('clipped')))
 
@@ -137,6 +140,8 @@ def compare(objects, baseline, candidate, timing, output, expected=()):
         for key in ('format', 'sources', 'top', 'flags', 'inventory'):
             if a[key] != b[key]:
                 raise ValueError(f'incomparable recordings: {key} differs')
+        if a.get('primitive_hints', []) != b.get('primitive_hints', []):
+            raise ValueError('incomparable recordings: primitive hints differ')
         ends = timing_endpoints(timing, a['top'])
         unjoined = set(ends)
         output.mkdir(parents=True, exist_ok=False)

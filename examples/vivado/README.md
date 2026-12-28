@@ -5,9 +5,9 @@ register is declared and written. Then use `trace_vivado_controls.py` to
 repeat the lookup for both ends of every selected path in a report.
 
 The example uses Python's standard library and the **required** `sbgraph`
-executable with JSON `locate` support. It was tested with Python 3.12 and
-[sbgraph](https://github.com/yellowman/sbgraph) 1.3.2. Vivado is only needed
-to produce a new report.
+executable with JSON `locate` support. Use the version built from this
+checkout to recognize indexed synthesis logic and packed fields without
+renaming cells. Vivado is only needed to produce a new report.
 
 ## Try one lookup
 
@@ -54,7 +54,8 @@ would miss this path. The second command includes the local `permit_q` path
 to the same bank.
 
 In JSON, use the path's `source_cell` and `destination_cell` as keys into
-`cells`. Each result keeps the lookup spelling, status, instance chain,
+`cells`. A top-level port has a null cell, not a lookup for a similarly
+named register. Each result keeps the lookup spelling, status, instance chain,
 file map and source sites. For example, this prints the writes to the
 capture register of the first path.
 
@@ -64,7 +65,7 @@ from pathlib import Path
 
 trace = json.loads(Path("trace.json").read_text())
 path = trace["reports"][0]["paths"][0]
-cell = trace["cells"][path["destination_cell"]]
+cell = trace["cells"].get(path["destination_cell"], {})
 for site in cell.get("sites", []):
     if site["Kind"] == "write":
         print(cell["files"][str(site["File"])], site["Line"], site["Name"])
@@ -94,8 +95,20 @@ python3 trace_vivado_controls.py --root ./src --top chip_top \
 - `--select review` is the default. It includes violations and observed
   data-path SLR crossings. Other choices are `violations`, `crossings`,
   `controls` and `all`. On a timing-clean single-region device, try `all`.
-- `controls` matches explicit enable, reset, set and memory control pins by
-  name. Use `all` to include control carried on D pins.
+- Recognized RAM write-data and DSP operand or ALU-result pins are
+  `memory data` or `DSP data`. Selected PCIe, transceiver DRP and BSCAN
+  pins are `interface data`, `interface address` or `interface metadata`.
+  These labels do not enter the `controls` filter. A pin's role does not
+  identify the upstream logic as data or control.
+- `controls` includes explicit enable, reset, set and memory controls,
+  plus selected interface controls such as DDR three-state signals,
+  transceiver DRP enables and PCIe ready/valid handshakes. These interface
+  pins and short names such as `WADR0` and `CEB2` require a matching primitive
+  in the header or resource row. A hidden pin is unknown. Use `all` to review
+  other primitives, unrecognized pins and control carried on D inputs.
+  Known primitive types take precedence over generic control spellings:
+  for example, `FDCE/R` and `RAMB18E2/WEBWE[7]` are not controls. An
+  unsupported endpoint is recorded separately from a tool or build error.
 - `--limit N` keeps the N lowest-slack selected paths per report before
   lookup. Multiple reports can share one invocation when their RTL, flags
   and top match. The script reuses lookups and a temporary sbgraph cache.
@@ -110,10 +123,19 @@ Vivado supplies delay, fanout and SLR traversal. A marker immediately after
 a routed net associates that net with a crossing. Its delay covers the whole
 net. Missing launch or capture evidence leaves traversal unknown.
 
+Each Slack block is handled separately. JSON `skipped_blocks` gives the
+line, reason and endpoint text for nonfinite, malformed and incomplete
+blocks. `path_count` counts complete finite blocks. Unsupported endpoints
+keep their path and reason. Build flag errors, resource limits, invalid
+tool output and changed sources still stop the run.
+
 sbgraph provides source candidates. Check generated instances, recovered
 hierarchies and tool-renamed registers against the implemented design.
-A normalized field can identify its parent register without identifying
-the bit. An ambiguous, clipped, partial or unresolved lookup needs review.
+Look for `ScopeRecovered` and `SitesRecovered` on the location as well as
+`Recovered` on individual instances. None proves a particular elaboration.
+An opaque synthesis cell has no inferred RTL signal. A packed field
+can identify its parent register without identifying the bit. An
+ambiguous, clipped, partial or unresolved lookup needs review.
 The path still retains its original pin names. The tool does not elaborate
 RTL or establish timing closure.
 

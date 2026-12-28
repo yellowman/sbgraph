@@ -15,7 +15,7 @@ type flowSite struct {
 }
 
 // Walk back past bit, part and array selects, including nested indexes.
-func verilogSelectBase(lhs []string) string {
+func verilogBaseIndex(lhs []string) int {
 	depth := 0
 	for i := len(lhs) - 1; i >= 0; i-- {
 		switch lhs[i] {
@@ -25,14 +25,66 @@ func verilogSelectBase(lhs []string) string {
 			depth--
 		default:
 			if depth == 0 {
-				if i > 0 && lhs[i-1] == "." {
-					return ""
-				}
-				return lhs[i]
+				return i
 			}
 		}
 	}
-	return ""
+	return -1
+}
+
+func verilogAssignedName(lhs, fields []string) string {
+	base := verilogBaseIndex(lhs)
+	var members []string
+	for base > 0 && lhs[base-1] == "." {
+		if len(members) == len(fields) {
+			return ""
+		}
+		members = append(members, lhs[base])
+		base = verilogBaseIndex(lhs[:base-1])
+	}
+	slices.Reverse(members)
+	if base < 0 || !slices.Equal(members, fields[:len(members)]) {
+		return ""
+	}
+	return lhs[base]
+}
+
+func verilogConcatTarget(lhs []string, symbol string, fields []string) bool {
+	braces, brackets := 0, 0
+	found := false
+	stop := len(lhs)
+	for index := len(lhs) - 1; index >= 0; index-- {
+		word := lhs[index]
+		switch word {
+		case "]":
+			brackets++
+		case "[":
+			brackets--
+			if brackets < 0 {
+				return false
+			}
+		}
+		if brackets != 0 {
+			continue
+		}
+		switch word {
+		case "}":
+			braces++
+			stop = index
+		case "{", ",":
+			if index+1 < stop && lhs[index+1] == symbol && verilogAssignedName(lhs[index+1:stop], fields) == symbol {
+				found = true
+			}
+			stop = index
+			if word == "{" {
+				braces--
+				if braces == 0 {
+					return found && (index == 0 || lhs[index-1] != "'")
+				}
+			}
+		}
+	}
+	return false
 }
 
 // Track simple assignments in source order, separately for each function.
@@ -68,7 +120,11 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 	var nesting, braces int
 	var indent int
 	var statement []string
-	var line int
+	var line, previousLine int
+	var rhsActive, header bool
+	var aggregateDepth int
+	var aggregateType bool
+	var symbolOffset int
 	declared := -1
 	emitAt := func(name, kind string, where int) {
 		if len(g.Flow) >= maxFlowSites {
@@ -76,6 +132,9 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 			return
 		}
 		g.Flow = append(g.Flow, flowSite{file, where, stack[len(stack)-1].Name, name, kind})
+		if g.flowOffsets != nil {
+			g.flowOffsets = append(g.flowOffsets, symbolOffset)
+		}
 	}
 	emit := func(name, kind string) { emitAt(name, kind, line) }
 	flush := func() {
@@ -123,10 +182,16 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 		if at >= 2 && (statement[at-2] == "." || statement[at-2] == ">" || left == "]") {
 			left = ""
 		}
-		if verilog && at > 0 && statement[at-1] == "]" {
-			left = verilogSelectBase(statement[:at])
+		if verilog && at > 0 && (statement[at-1] == "]" || at >= 2 && statement[at-2] == ".") {
+			left = verilogAssignedName(statement[:at], g.flowFields)
 			// Updating part of a signal need not replace the other bits.
 			branch = true
+		}
+		if verilog && at > 0 && statement[at-1] == "}" {
+			left = ""
+			if verilogConcatTarget(statement[:at], symbol, g.flowFields) {
+				left, branch = symbol, true
+			}
 		}
 		rhs := statement[at+1:]
 		if left != "" && !indirect && !branch {
@@ -170,7 +235,7 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 				return
 			}
 			kind := "read"
-			if verilog && at < 0 && statement[len(statement)-1] == hit && slices.Contains([]string{"reg", "wire", "logic"}, statement[0]) {
+			if verilog && aggregateDepth == 0 && at < 0 && statement[len(statement)-1] == hit && slices.Contains([]string{"reg", "wire", "logic"}, statement[0]) {
 				kind = "declaration"
 			} else if slices.Contains(statement, "return") {
 				kind = "return"
@@ -216,6 +281,13 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 		start := func(n node) bool { return n.Line < s.Line || n.Line == s.Line && n.begin <= s.Offset }
 		boundary := (len(stack) > 0 && end(stack[len(stack)-1])) || (len(sorted) > 0 && start(sorted[0]))
 		newline := s.Line != line && nesting == 0 && !cLike
+		if verilog {
+			newline = s.Line != previousLine && nesting == 0 && !header && tok != '=' && !(tok == '<' && s.Peek() == '=')
+			previousLine = s.Line
+			if newline && len(statement) > 0 && strings.Contains("!&|^~?:%<>", statement[len(statement)-1]) {
+				newline = false
+			}
+		}
 		if newline && len(statement) > 0 && slices.Contains([]string{"=", "+", "-", "*", "/", ",", ".", "\\"}, statement[len(statement)-1]) {
 			newline = false
 		}
@@ -223,10 +295,15 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 		block := !verilog && (tok == '{' || tok == '}')
 		if boundary || newline || tok == ';' || block {
 			flush()
+			rhsActive, header = false, false
 			declared = -1
 			statement = statement[:0]
 			if boundary {
 				nesting = 0
+				aggregateDepth = 0
+			}
+			if boundary || tok == ';' {
+				aggregateType = false
 			}
 			for len(stack) > 0 && end(stack[len(stack)-1]) {
 				stack = stack[:len(stack)-1]
@@ -245,11 +322,18 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 		case '{':
 			if verilog {
 				nesting++
+				if aggregateType && aggregateDepth == 0 {
+					aggregateDepth = nesting
+					aggregateType = false
+				}
 			} else {
 				braces++
 			}
 		case '}':
 			if verilog {
+				if nesting == aggregateDepth {
+					aggregateDepth = 0
+				}
 				nesting = max(0, nesting-1)
 			} else {
 				braces = max(0, braces-1)
@@ -273,8 +357,21 @@ func (g *graph) trace(file int, text, symbol string, nodes []node, decls []int) 
 				return exceeded("statement_tokens", len(statement)+1, statementLimit).at(g.paths[file], line)
 			}
 			word := s.TokenText()
+			if verilog && nesting == 0 {
+				switch word {
+				case "=":
+					rhsActive = true
+				case ",":
+					rhsActive = false
+				case "module", "macromodule", "function", "task", "interface":
+					header = true
+				case "struct", "union":
+					aggregateType = true
+				}
+			}
 			if verilog && word == symbol {
-				if _, ok := slices.BinarySearch(decls, s.Offset); ok {
+				symbolOffset = s.Offset
+				if _, ok := slices.BinarySearch(decls, s.Offset); ok && !rhsActive && (nesting == 0 || header) {
 					declared = len(statement)
 					emitAt(symbol, "declaration", s.Line)
 				}

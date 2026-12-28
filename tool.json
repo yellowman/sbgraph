@@ -39,6 +39,10 @@
         "type": "string",
         "description": "Top module for locate."
       },
+      "primitive": {
+        "type": "string",
+        "description": "Optional Vivado REF_NAME of a pin's parent cell for locate, e.g. DSP48E2. Omit for an unknown type or a bare cell."
+      },
       "depth": {
         "type": "integer",
         "description": "Impact/affected 1-12, explore/context 1-4."
