@@ -17,7 +17,7 @@ import (
 //go:embed tool.json
 var toolSchema []byte
 
-const version = "1.4.5"
+const version = "1.4.6"
 const usage = `sbgraph [options] outline [FILE] | dependencies | cycles | unresolved
 sbgraph [options] references|implementations SYMBOL
 sbgraph [options] affected FILE [FILE ...]
